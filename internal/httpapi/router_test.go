@@ -285,6 +285,39 @@ func TestNewRequiresDependencies(t *testing.T) {
 	}
 }
 
+func TestPanicUsesErrorEnvelopeAndIsLogged(t *testing.T) {
+	logs := &safeBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	handler := httpapi.RequestID(httpapi.LogRequests(logger)(httpapi.Recover(logger)(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			panic("unexpected failure")
+		}),
+	)))
+
+	request := httptest.NewRequest(http.MethodGet, "/panic", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body = %s", response.Code, response.Body.String())
+	}
+	envelope := decodeErrorEnvelope(t, response.Body.Bytes())
+	if envelope.Error.Code != httpapi.CodeInternal {
+		t.Errorf("code = %q, want %q", envelope.Error.Code, httpapi.CodeInternal)
+	}
+	requestID := response.Header().Get(httpapi.RequestIDHeader)
+	if envelope.Error.RequestID != requestID {
+		t.Errorf("body request id = %q, header = %q; want them equal", envelope.Error.RequestID, requestID)
+	}
+	if !strings.Contains(logs.String(), `"status":500`) {
+		t.Errorf("request log does not record status 500:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), "unexpected failure") {
+		t.Errorf("logs contain the raw panic value:\n%s", logs.String())
+	}
+}
+
 type safeBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

@@ -96,27 +96,13 @@ func Load(getenv func(string) string) (Config, error) {
 		ReadinessTimeout:     2 * time.Second,
 	}
 
-	if value := strings.TrimSpace(getenv("APP_ENV")); value != "" {
-		cfg.Environment = Environment(value)
-	}
-	if value := strings.TrimSpace(getenv("HTTP_ADDR")); value != "" {
-		cfg.HTTPAddr = value
-	}
-	if value := strings.TrimSpace(getenv("JWT_SECRET")); value != "" {
-		cfg.JWTSecret = value
-	}
-	if value := strings.TrimSpace(getenv("ENCRYPTION_KEY")); value != "" {
-		cfg.EncryptionKey = value
-	}
-	if value := strings.TrimSpace(getenv("LOG_LEVEL")); value != "" {
-		cfg.LogLevel = strings.ToLower(value)
-	}
-	if value := strings.TrimSpace(getenv("VERIFICATION_PROVIDER")); value != "" {
-		cfg.VerificationProvider = strings.ToLower(value)
-	}
-	if value := strings.TrimSpace(getenv("PAYMENT_PROVIDER")); value != "" {
-		cfg.PaymentProvider = strings.ToLower(value)
-	}
+	cfg.Environment = Environment(stringFromEnv(getenv, "APP_ENV", string(cfg.Environment)))
+	cfg.HTTPAddr = stringFromEnv(getenv, "HTTP_ADDR", cfg.HTTPAddr)
+	cfg.JWTSecret = stringFromEnv(getenv, "JWT_SECRET", cfg.JWTSecret)
+	cfg.EncryptionKey = stringFromEnv(getenv, "ENCRYPTION_KEY", cfg.EncryptionKey)
+	cfg.LogLevel = strings.ToLower(stringFromEnv(getenv, "LOG_LEVEL", cfg.LogLevel))
+	cfg.VerificationProvider = strings.ToLower(stringFromEnv(getenv, "VERIFICATION_PROVIDER", cfg.VerificationProvider))
+	cfg.PaymentProvider = strings.ToLower(stringFromEnv(getenv, "PAYMENT_PROVIDER", cfg.PaymentProvider))
 
 	var err error
 	if cfg.DatabaseMaxConns, err = int32FromEnv(getenv, "DB_MAX_CONNS", cfg.DatabaseMaxConns); err != nil {
@@ -186,12 +172,9 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: PAYMENT_PROVIDER must be one of fake, paystack; got %q", c.PaymentProvider)
 	}
 
-	key, err := base64.StdEncoding.DecodeString(c.EncryptionKey)
+	key, err := decodeEncryptionKey(c.EncryptionKey)
 	if err != nil {
-		return fmt.Errorf("config: ENCRYPTION_KEY must be valid base64: %w", err)
-	}
-	if len(key) != 32 {
-		return fmt.Errorf("config: ENCRYPTION_KEY must decode to exactly 32 bytes, got %d", len(key))
+		return err
 	}
 
 	if c.Environment != Production {
@@ -257,6 +240,14 @@ func containsWeakSecret(value string) bool {
 	return false
 }
 
+func stringFromEnv(getenv func(string) string, key string, fallback string) string {
+	value := strings.TrimSpace(getenv(key))
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
 func int32FromEnv(getenv func(string) string, key string, fallback int32) (int32, error) {
 	raw := strings.TrimSpace(getenv(key))
 	if raw == "" {
@@ -293,10 +284,21 @@ func durationFromEnv(getenv func(string) string, key string, fallback time.Durat
 	return parsed, nil
 }
 
+func decodeEncryptionKey(encoded string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("config: ENCRYPTION_KEY must be valid base64: %w", err)
+	}
+	if len(key) != 32 {
+		return nil, fmt.Errorf("config: ENCRYPTION_KEY must decode to exactly 32 bytes, got %d", len(key))
+	}
+	return key, nil
+}
+
 // EncryptionKeyBytes returns the decoded AES-256 key. Load validates it, so the
 // result is safe to use directly.
 func (c Config) EncryptionKeyBytes() []byte {
-	key, err := base64.StdEncoding.DecodeString(c.EncryptionKey)
+	key, err := decodeEncryptionKey(c.EncryptionKey)
 	if err != nil {
 		return nil
 	}

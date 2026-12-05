@@ -51,8 +51,8 @@ func New(deps Dependencies) (http.Handler, error) {
 	router := chi.NewRouter()
 	router.Use(RequestID)
 	router.Use(SecurityHeaders)
-	router.Use(Recover(deps.Logger))
 	router.Use(LogRequests(deps.Logger))
+	router.Use(Recover(deps.Logger))
 
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, deps.Logger, NotFound("The requested resource was not found."))

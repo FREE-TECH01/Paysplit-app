@@ -9,8 +9,8 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider/fake"
 )
 
-// Set is the provider adapters selected for one running process.
-type Set struct {
+// Adapters is the provider adapters selected for one running process.
+type Adapters struct {
 	Verification provider.VerificationProvider
 	Payment      provider.PaymentProvider
 }
@@ -23,16 +23,16 @@ type Options struct {
 
 // New selects the named adapters. Real sandbox adapters are added as their
 // slices land; the fake adapters are the deterministic default for tests.
-func New(options Options) (Set, error) {
+func New(options Options) (Adapters, error) {
 	verification, err := newVerification(options.Verification)
 	if err != nil {
-		return Set{}, err
+		return Adapters{}, err
 	}
 	payment, err := newPayment(options.Payment)
 	if err != nil {
-		return Set{}, err
+		return Adapters{}, err
 	}
-	return Set{Verification: verification, Payment: payment}, nil
+	return Adapters{Verification: verification, Payment: payment}, nil
 }
 
 func newVerification(name string) (provider.VerificationProvider, error) {

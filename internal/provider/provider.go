@@ -8,15 +8,18 @@ import (
 	"net/http"
 )
 
-// VerificationStatus is the normalized outcome of an identity check.
+// VerificationStatus is the normalized outcome of an identity check. It uses
+// the canonical Verification Status vocabulary from GLOSSARY.md.
 type VerificationStatus string
 
 const (
-	VerificationApproved        VerificationStatus = "approved"
-	VerificationActionRequired  VerificationStatus = "action_required"
-	VerificationRejected        VerificationStatus = "rejected"
-	VerificationPendingReview   VerificationStatus = "pending_review"
-	VerificationProviderFailure VerificationStatus = "provider_unavailable"
+	VerificationNotStarted             VerificationStatus = "not_started"
+	VerificationInProgress             VerificationStatus = "in_progress"
+	VerificationPendingReview          VerificationStatus = "pending_review"
+	VerificationActionRequired         VerificationStatus = "action_required"
+	VerificationApproved               VerificationStatus = "approved"
+	VerificationRejected               VerificationStatus = "rejected"
+	VerificationReVerificationRequired VerificationStatus = "re_verification_required"
 )
 
 // IdentifierType is the kind of Nigerian identity number supplied for KYC.
