@@ -5,11 +5,23 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 )
 
+var (
+	// ErrProviderUnavailable signals a timeout or provider 5xx. The KYC and
+	// Transfer slices map it to the transient provider_unavailable outcome.
+	ErrProviderUnavailable = errors.New("provider unavailable")
+	// ErrInvalidWebhookSignature rejects a callback whose signature check fails.
+	ErrInvalidWebhookSignature = errors.New("invalid webhook signature")
+)
+
 // VerificationStatus is the normalized outcome of an identity check. It uses
-// the canonical Verification Status vocabulary from GLOSSARY.md.
+// the canonical Verification Status vocabulary from GLOSSARY.md. A provider
+// result is one of approved, action_required, rejected, or pending_review; the
+// remaining states describe the User's persisted lifecycle. A timeout or 5xx is
+// returned as ErrProviderUnavailable, not as a status.
 type VerificationStatus string
 
 const (

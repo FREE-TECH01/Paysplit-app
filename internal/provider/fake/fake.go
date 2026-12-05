@@ -14,12 +14,17 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
+// WebhookSignatureHeader is the header the fakes check when a webhook secret is
+// configured.
+const WebhookSignatureHeader = "X-Fake-Signature"
+
 // Verification is a scriptable in-memory VerificationProvider.
 type Verification struct {
-	mu      sync.Mutex
-	results []provider.VerificationResult
-	err     error
-	calls   int
+	mu            sync.Mutex
+	results       []provider.VerificationResult
+	err           error
+	webhookSecret string
+	calls         int
 }
 
 // NewVerification returns a Verification fake that approves by default.
@@ -40,6 +45,14 @@ func (f *Verification) SetError(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.err = err
+}
+
+// SetWebhookSecret enables signature checking on ParseWebhook. When set, the
+// request must carry a matching WebhookSignatureHeader.
+func (f *Verification) SetWebhookSecret(secret string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webhookSecret = secret
 }
 
 // Calls reports how many VerifyIdentity calls have been made.
@@ -71,8 +84,16 @@ func (f *Verification) VerifyIdentity(ctx context.Context, request provider.Veri
 	}, nil
 }
 
-// ParseWebhook decodes a JSON VerificationEvent without checking a signature.
+// ParseWebhook decodes a JSON VerificationEvent. When a webhook secret is
+// configured it also verifies the fake signature header.
 func (f *Verification) ParseWebhook(ctx context.Context, headers http.Header, body []byte) (provider.VerificationEvent, error) {
+	f.mu.Lock()
+	secret := f.webhookSecret
+	f.mu.Unlock()
+	if secret != "" && headers.Get(WebhookSignatureHeader) != secret {
+		return provider.VerificationEvent{}, provider.ErrInvalidWebhookSignature
+	}
+
 	var event provider.VerificationEvent
 	if err := json.Unmarshal(body, &event); err != nil {
 		return provider.VerificationEvent{}, fmt.Errorf("fake verification webhook: %w", err)
@@ -91,8 +112,12 @@ type Payment struct {
 	provisionErr    error
 	transferResults []provider.TransferResult
 	transferErr     error
+	lookupResults   []provider.TransferResult
+	lookupErr       error
+	webhookSecret   string
 	initiateCalls   int
 	resolveCalls    int
+	lookupCalls     int
 }
 
 // NewPayment returns a Payment fake with deterministic active accounts, a small
@@ -137,11 +162,40 @@ func (f *Payment) SetTransferError(err error) {
 	f.transferErr = err
 }
 
+// QueueLookupResult makes the next LookupTransfer call return result.
+func (f *Payment) QueueLookupResult(result provider.TransferResult) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookupResults = append(f.lookupResults, result)
+}
+
+// SetLookupError makes every subsequent LookupTransfer call fail with err.
+func (f *Payment) SetLookupError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookupErr = err
+}
+
+// SetWebhookSecret enables signature checking on ParseWebhook. When set, the
+// request must carry a matching WebhookSignatureHeader.
+func (f *Payment) SetWebhookSecret(secret string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webhookSecret = secret
+}
+
 // InitiateTransferCalls reports how many InitiateTransfer calls have been made.
 func (f *Payment) InitiateTransferCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.initiateCalls
+}
+
+// LookupTransferCalls reports how many LookupTransfer calls have been made.
+func (f *Payment) LookupTransferCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lookupCalls
 }
 
 // ResolveAccountCalls reports how many ResolveAccount calls have been made.
@@ -199,13 +253,37 @@ func (f *Payment) InitiateTransfer(ctx context.Context, request provider.Transfe
 	return provider.TransferResult{Reference: request.Reference, Status: provider.TransferSuccess}, nil
 }
 
-// LookupTransfer returns a deterministic success for the reference.
+// LookupTransfer returns a queued result, then a deterministic success for
+// the reference.
 func (f *Payment) LookupTransfer(ctx context.Context, reference string) (provider.TransferResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookupCalls++
+
+	if f.lookupErr != nil {
+		return provider.TransferResult{}, f.lookupErr
+	}
+	if len(f.lookupResults) > 0 {
+		result := f.lookupResults[0]
+		f.lookupResults = f.lookupResults[1:]
+		if result.Reference == "" {
+			result.Reference = reference
+		}
+		return result, nil
+	}
 	return provider.TransferResult{Reference: reference, Status: provider.TransferSuccess}, nil
 }
 
-// ParseWebhook decodes a JSON PaymentEvent without checking a signature.
+// ParseWebhook decodes a JSON PaymentEvent. When a webhook secret is
+// configured it also verifies the fake signature header.
 func (f *Payment) ParseWebhook(ctx context.Context, headers http.Header, body []byte) (provider.PaymentEvent, error) {
+	f.mu.Lock()
+	secret := f.webhookSecret
+	f.mu.Unlock()
+	if secret != "" && headers.Get(WebhookSignatureHeader) != secret {
+		return provider.PaymentEvent{}, provider.ErrInvalidWebhookSignature
+	}
+
 	var event provider.PaymentEvent
 	if err := json.Unmarshal(body, &event); err != nil {
 		return provider.PaymentEvent{}, fmt.Errorf("fake payment webhook: %w", err)
