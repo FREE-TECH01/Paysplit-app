@@ -15,7 +15,7 @@ import (
 // RequestIDHeader carries the correlation ID on requests and responses.
 const RequestIDHeader = "X-Request-ID"
 
-var validRequestID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
+var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 type requestIDKey struct{}
 

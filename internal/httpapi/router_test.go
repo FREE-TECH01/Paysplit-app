@@ -18,7 +18,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/testutil"
 )
 
-var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 type testServer struct {
 	url  string
