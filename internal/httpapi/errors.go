@@ -59,6 +59,30 @@ func NotFound(message string) *APIError {
 	return newAPIError(http.StatusNotFound, CodeNotFound, message, nil)
 }
 
+func Validation(message string) *APIError {
+	return newAPIError(http.StatusUnprocessableEntity, CodeValidation, message, nil)
+}
+
+func Unauthorized(message string) *APIError {
+	return newAPIError(http.StatusUnauthorized, CodeUnauthorized, message, nil)
+}
+
+func Forbidden(message string) *APIError {
+	return newAPIError(http.StatusForbidden, CodeForbidden, message, nil)
+}
+
+func Conflict(message string) *APIError {
+	return newAPIError(http.StatusConflict, CodeConflict, message, nil)
+}
+
+func RateLimited(message string) *APIError {
+	return newAPIError(http.StatusTooManyRequests, CodeRateLimited, message, nil)
+}
+
+func BadRequest(message string) *APIError {
+	return newAPIError(http.StatusBadRequest, CodeValidation, message, nil)
+}
+
 func MethodNotAllowed(message string) *APIError {
 	return newAPIError(http.StatusMethodNotAllowed, CodeMethodNotAllowed, message, nil)
 }

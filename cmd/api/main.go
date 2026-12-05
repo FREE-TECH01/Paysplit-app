@@ -62,6 +62,8 @@ func run() error {
 		ReadinessTimeout:     cfg.ReadinessTimeout,
 		VerificationProvider: providerSet.Verification,
 		PaymentProvider:      providerSet.Payment,
+		Pool:                 pool,
+		JWTSecret:            cfg.JWTSecret,
 	})
 	if err != nil {
 		return err

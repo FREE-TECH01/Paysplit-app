@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -27,6 +29,10 @@ type Dependencies struct {
 	ReadinessTimeout     time.Duration
 	VerificationProvider provider.VerificationProvider
 	PaymentProvider      provider.PaymentProvider
+	// Pool and JWTSecret enable the account authentication slice. They are
+	// optional so the walking-skeleton router keeps working without them.
+	Pool      *pgxpool.Pool
+	JWTSecret string
 }
 
 // New builds the application router. It returns an error when a required
@@ -46,6 +52,11 @@ func New(deps Dependencies) (http.Handler, error) {
 		logger:           deps.Logger,
 		database:         deps.Database,
 		readinessTimeout: deps.ReadinessTimeout,
+		jwtSecret:        deps.JWTSecret,
+		limiter:          newRateLimiter(authRateLimit, authRateWindow),
+	}
+	if deps.Pool != nil {
+		api.store = auth.NewStore(deps.Pool)
 	}
 
 	router := chi.NewRouter()
@@ -64,6 +75,10 @@ func New(deps Dependencies) (http.Handler, error) {
 	router.Get("/healthz", api.health)
 	router.Get("/readyz", api.ready)
 
+	if api.store != nil && api.jwtSecret != "" {
+		api.authRoutes(router)
+	}
+
 	return router, nil
 }
 
@@ -71,6 +86,9 @@ type api struct {
 	logger           *slog.Logger
 	database         Pinger
 	readinessTimeout time.Duration
+	store            *auth.Store
+	jwtSecret        string
+	limiter          *rateLimiter
 }
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {

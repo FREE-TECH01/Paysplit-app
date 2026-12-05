@@ -25,7 +25,7 @@ func TestMigrationsApplyToFreshDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if version != 1 {
+	if version != 2 {
 		t.Errorf("schema version = %d, want 1", version)
 	}
 	if dirty {
