@@ -33,9 +33,9 @@ func notify(ctx context.Context, tx pgx.Tx, userID, notifType, title, body strin
 	return nil
 }
 
-// RequestPasswordReset queues a reset email for a verified account and returns
-// the raw token. For unknown emails (or verified-free accounts) it returns an
-// empty token and queues nothing, so callers cannot enumerate addresses.
+// RequestPasswordReset queues a reset email and returns the raw token. For
+// unknown emails it returns an empty token and queues nothing, so callers
+// cannot enumerate addresses.
 func (s *Store) RequestPasswordReset(ctx context.Context, email string) (string, error) {
 	normalized := NormalizeEmail(email)
 
