@@ -26,11 +26,15 @@ func KYCRequiredError() *APIError {
 func (a *api) kycRoutes(router chi.Router) {
 	router.Route("/kyc", func(r chi.Router) {
 		r.Use(a.authenticate)
+		r.Use(a.limitAuth)
 		r.Post("/start", a.handleKYCStart)
 		r.Post("/verify", a.handleKYCStart)
+		r.Post("/retry", a.handleKYCStart)
 		r.Get("/status", a.handleKYCStatus)
 	})
-	if a.verification != nil {
+	// A callback that cannot be verified against a configured secret must never
+	// be mounted: an unsigned event could otherwise drive a Verification Status.
+	if a.verification != nil && a.webhookSecretSet {
 		router.Post("/webhooks/dojah", a.handleDojahWebhook)
 	}
 }
@@ -43,10 +47,9 @@ type kycStartRequest struct {
 
 func kycStatePayload(state *kyc.State) map[string]any {
 	return map[string]any{
-		"status":             state.Status,
-		"failure_reason":     state.FailureReason,
-		"attempts":           state.Attempts,
-		"provider_reference": state.ProviderReference,
+		"status":         state.Status,
+		"failure_reason": state.FailureReason,
+		"attempts":       state.Attempts,
 	}
 }
 
@@ -71,11 +74,10 @@ func (a *api) handleKYCStart(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, a.logger, Validation("The identity details are invalid."))
 		case kyc.IsTerminal(err):
 			WriteError(w, r, a.logger, Conflict("This verification has reached a final decision."))
+		case kyc.IsPending(err):
+			WriteError(w, r, a.logger, Conflict("This verification is awaiting a decision."))
 		case errors.Is(err, provider.ErrProviderUnavailable):
-			WriteError(w, r, a.logger, ServiceUnavailable(
-				"The verification provider is unavailable. Please try again later.",
-				map[string]any{"provider": "unavailable"},
-			))
+			WriteError(w, r, a.logger, ProviderUnavailable())
 		default:
 			WriteError(w, r, a.logger, Internal(err))
 		}
@@ -116,7 +118,11 @@ func (a *api) handleDojahWebhook(w http.ResponseWriter, r *http.Request) {
 	state, err := a.kyc.ApplyWebhook(r.Context(), event.ProviderReference, event.Status, event.Reason)
 	if err != nil {
 		if errors.Is(err, kyc.ErrUnknownReference) {
-			WriteError(w, r, a.logger, BadRequest("The provider reference is unknown."))
+			WriteError(w, r, a.logger, NotFound("The provider reference is unknown."))
+			return
+		}
+		if kyc.IsStale(err) || kyc.IsTerminal(err) {
+			WriteError(w, r, a.logger, Conflict("This verification has already been decided."))
 			return
 		}
 		if kyc.IsValidation(err) {

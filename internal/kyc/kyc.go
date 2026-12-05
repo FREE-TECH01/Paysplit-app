@@ -21,13 +21,16 @@ import (
 // MaxAttempts bounds retryable action_required attempts before rejection.
 const MaxAttempts = 3
 
-// MatchThreshold is the minimum selfie match score for approval.
-const MatchThreshold = 90
+// DefaultMatchThreshold is the minimum selfie match score for approval when the
+// deployment configures no override.
+const DefaultMatchThreshold = 90
 
 // Sentinel errors.
 var (
 	ErrValidation       = errors.New("kyc: validation error")
 	ErrTerminalState    = errors.New("kyc: verification is already decided")
+	ErrPendingState     = errors.New("kyc: a verification attempt is already in progress")
+	ErrStaleReference   = errors.New("kyc: provider reference does not match the current attempt")
 	ErrUnknownReference = errors.New("kyc: unknown provider reference")
 )
 
@@ -36,6 +39,12 @@ func IsValidation(err error) bool { return errors.Is(err, ErrValidation) }
 
 // IsTerminal reports whether err blocks further attempts.
 func IsTerminal(err error) bool { return errors.Is(err, ErrTerminalState) }
+
+// IsPending reports whether err means an attempt is already awaiting a decision.
+func IsPending(err error) bool { return errors.Is(err, ErrPendingState) }
+
+// IsStale reports whether an event belongs to a superseded attempt.
+func IsStale(err error) bool { return errors.Is(err, ErrStaleReference) }
 
 // State is the user's current Verification Status.
 type State struct {
@@ -56,17 +65,27 @@ type StartInput struct {
 
 // Store persists verification attempts and states.
 type Store struct {
-	pool *pgxpool.Pool
+	pool           *pgxpool.Pool
+	matchThreshold int
 }
 
-// NewStore builds a Store over the given pool.
-func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool}
+// NewStore builds a Store over the given pool. A matchThreshold of zero or less
+// falls back to DefaultMatchThreshold.
+func NewStore(pool *pgxpool.Pool, matchThreshold int) *Store {
+	if matchThreshold <= 0 {
+		matchThreshold = DefaultMatchThreshold
+	}
+	return &Store{pool: pool, matchThreshold: matchThreshold}
 }
 
 // Pool exposes the underlying pool for tests.
 func (s *Store) Pool() *pgxpool.Pool {
 	return s.pool
+}
+
+// MatchThreshold reports the score an approved result must reach to be accepted.
+func (s *Store) MatchThreshold() int {
+	return s.matchThreshold
 }
 
 // MaskIdentifier keeps only the last four digits.
@@ -82,6 +101,31 @@ func MaskIdentifier(identifier string) string {
 func HashIdentifier(identifier string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(identifier)))
 	return hex.EncodeToString(sum[:])
+}
+
+// isProviderResult reports whether status is a value a provider may report. The
+// remaining Verification Status values describe the user's persisted lifecycle
+// and must never arrive from a provider.
+func isProviderResult(status provider.VerificationStatus) bool {
+	switch status {
+	case provider.VerificationApproved,
+		provider.VerificationActionRequired,
+		provider.VerificationRejected,
+		provider.VerificationPendingReview:
+		return true
+	}
+	return false
+}
+
+// isTerminal reports whether status admits no further attempts.
+func isTerminal(status string) bool {
+	return status == string(provider.VerificationApproved) || status == string(provider.VerificationRejected)
+}
+
+// isAwaiting reports whether status is awaiting a decision that must not be
+// replaced by a fresh attempt.
+func isAwaiting(status string) bool {
+	return status == string(provider.VerificationPendingReview) || status == string(provider.VerificationInProgress)
 }
 
 func validateInput(input StartInput) (idType string, identifier string, err error) {
@@ -105,36 +149,27 @@ func validateInput(input StartInput) (idType string, identifier string, err erro
 }
 
 // Start validates input, calls the provider, and records only the masked
-// identifier, hash, provider reference, and result.
+// identifier, hash, provider reference, and result. The provider call runs
+// outside any transaction so a slow provider never holds a pool connection and
+// a callback for the new attempt is never blocked by an uncommitted row.
 func (s *Store) Start(ctx context.Context, verification provider.VerificationProvider, userID string, input StartInput) (*State, error) {
 	idType, identifier, err := validateInput(input)
 	if err != nil {
 		return nil, err
 	}
+	if verification == nil {
+		return nil, fmt.Errorf("kyc: a VerificationProvider is required")
+	}
 
-	tx, err := s.pool.Begin(ctx)
+	status, _, err := s.loadState(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("kyc: begin transaction: %w", err)
+		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var status string
-	var attempts int
-	err = tx.QueryRow(ctx, `SELECT status, attempts FROM kyc_states WHERE user_id = $1`, userID).Scan(&status, &attempts)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("kyc: read state: %w", err)
-	}
-	if status == string(provider.VerificationApproved) || status == string(provider.VerificationRejected) {
+	if isTerminal(status) {
 		return nil, fmt.Errorf("%w", ErrTerminalState)
 	}
-	if status == string(provider.VerificationActionRequired) && attempts >= MaxAttempts {
-		if err := s.markRejected(ctx, tx, userID, "retry attempts exhausted"); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, fmt.Errorf("kyc: commit exhaustion: %w", err)
-		}
-		return s.GetState(ctx, userID)
+	if isAwaiting(status) {
+		return nil, fmt.Errorf("%w", ErrPendingState)
 	}
 
 	result, err := verification.VerifyIdentity(ctx, provider.VerificationRequest{
@@ -149,14 +184,48 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 		}
 		return nil, fmt.Errorf("kyc: verify identity: %w", err)
 	}
+	if !isProviderResult(result.Status) {
+		return nil, fmt.Errorf("%w: provider returned an unknown status %q", ErrValidation, result.Status)
+	}
 
 	outcome := string(result.Status)
 	reason := result.Reason
-	if outcome == string(provider.VerificationApproved) && result.MatchScore < MatchThreshold {
+	if outcome == string(provider.VerificationApproved) && result.MatchScore < s.matchThreshold {
 		outcome = string(provider.VerificationActionRequired)
 		if reason == "" {
 			reason = "selfie match below threshold"
 		}
+	}
+
+	state, err := s.record(ctx, userID, idType, identifier, result.ProviderReference, outcome, reason, result.MatchScore)
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// record writes one attempt and its resulting state in a single transaction,
+// re-checking the state under a row lock so concurrent attempts cannot silently
+// exceed MaxAttempts.
+func (s *Store) record(ctx context.Context, userID, idType, identifier, reference, outcome, reason string, matchScore int) (*State, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kyc: begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var status string
+	var attempts int
+	err = tx.QueryRow(ctx,
+		`SELECT status, attempts FROM kyc_states WHERE user_id = $1 FOR UPDATE`, userID).Scan(&status, &attempts)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("kyc: read state: %w", err)
+	}
+	if isTerminal(status) {
+		return nil, fmt.Errorf("%w", ErrTerminalState)
+	}
+	if isAwaiting(status) {
+		return nil, fmt.Errorf("%w", ErrPendingState)
 	}
 	if outcome == string(provider.VerificationActionRequired) {
 		attempts++
@@ -172,13 +241,19 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 	if err != nil {
 		return nil, err
 	}
+	// A repeated provider reference means the same attempt was retried; keep the
+	// latest result on its row rather than dropping it and leaving the state
+	// pointing at a stale outcome.
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO kyc_verifications
 		 (id, user_id, identifier_type, identifier_masked, identifier_hash, provider_reference, status, reason, match_score)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		 ON CONFLICT (provider_reference) DO NOTHING`,
+		 ON CONFLICT (provider_reference) DO UPDATE SET
+		   status = EXCLUDED.status,
+		   reason = EXCLUDED.reason,
+		   match_score = EXCLUDED.match_score`,
 		verificationID, userID, idType, MaskIdentifier(identifier), HashIdentifier(identifier),
-		result.ProviderReference, outcome, reason, result.MatchScore); err != nil {
+		reference, outcome, reason, matchScore); err != nil {
 		return nil, fmt.Errorf("kyc: record verification: %w", err)
 	}
 
@@ -191,7 +266,7 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 		   attempts = EXCLUDED.attempts,
 		   provider_reference = EXCLUDED.provider_reference,
 		   updated_at = now()`,
-		userID, outcome, reason, attemptsFor(outcome, attempts), result.ProviderReference); err != nil {
+		userID, outcome, reason, attempts, reference); err != nil {
 		return nil, fmt.Errorf("kyc: record state: %w", err)
 	}
 
@@ -201,31 +276,28 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 	return s.GetState(ctx, userID)
 }
 
-func attemptsFor(outcome string, attempts int) int {
-	if outcome == string(provider.VerificationActionRequired) {
-		return attempts
+// loadState reads the user's current status without opening a transaction.
+func (s *Store) loadState(ctx context.Context, userID string) (status string, attempts int, err error) {
+	err = s.pool.QueryRow(ctx,
+		`SELECT status, attempts FROM kyc_states WHERE user_id = $1`, userID).Scan(&status, &attempts)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return string(provider.VerificationNotStarted), 0, nil
+		}
+		return "", 0, fmt.Errorf("kyc: read state: %w", err)
 	}
-	return attempts
+	return status, attempts, nil
 }
 
-func (s *Store) markRejected(ctx context.Context, tx pgx.Tx, userID, reason string) error {
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO kyc_states (user_id, status, failure_reason, attempts, provider_reference)
-		 VALUES ($1, 'rejected', $2, $3, NULL)
-		 ON CONFLICT (user_id) DO UPDATE SET
-		   status = 'rejected', failure_reason = EXCLUDED.failure_reason,
-		   attempts = EXCLUDED.attempts, updated_at = now()`,
-		userID, reason, MaxAttempts); err != nil {
-		return fmt.Errorf("kyc: mark rejected: %w", err)
-	}
-	return nil
-}
-
-// ApplyWebhook resolves a pending result by provider reference. Duplicate
-// deliveries are idempotent.
+// ApplyWebhook resolves a result awaiting a decision. A duplicate delivery is
+// idempotent; an event for a superseded attempt or a decided user is refused so
+// a replayed callback can never move a terminal Verification Status.
 func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, status provider.VerificationStatus, reason string) (*State, error) {
 	if strings.TrimSpace(providerReference) == "" {
 		return nil, fmt.Errorf("%w: provider reference is required", ErrValidation)
+	}
+	if !isProviderResult(status) {
+		return nil, fmt.Errorf("%w: unknown provider status %q", ErrValidation, status)
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -244,15 +316,37 @@ func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, stat
 		return nil, fmt.Errorf("kyc: find verification: %w", err)
 	}
 
+	var currentStatus string
+	var currentReference *string
+	if err := tx.QueryRow(ctx,
+		`SELECT status, provider_reference FROM kyc_states WHERE user_id = $1 FOR UPDATE`,
+		userID).Scan(&currentStatus, &currentReference); err != nil {
+		return nil, fmt.Errorf("kyc: read state: %w", err)
+	}
+	if currentReference == nil || *currentReference != providerReference {
+		return nil, fmt.Errorf("%w", ErrStaleReference)
+	}
+	if isTerminal(currentStatus) {
+		// A repeat of the decision that was already applied is a harmless
+		// duplicate delivery; anything else would rewrite a final outcome.
+		if currentStatus != string(status) {
+			return nil, fmt.Errorf("%w", ErrTerminalState)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("kyc: commit duplicate webhook: %w", err)
+		}
+		return s.GetState(ctx, userID)
+	}
+
 	if _, err := tx.Exec(ctx,
 		`UPDATE kyc_verifications SET status = $2, reason = $3 WHERE provider_reference = $1`,
 		providerReference, string(status), reason); err != nil {
 		return nil, fmt.Errorf("kyc: update verification: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE kyc_states SET status = $2, failure_reason = $3, provider_reference = $1, updated_at = now()
-		 WHERE user_id = $4`,
-		providerReference, string(status), reason, userID); err != nil {
+		`UPDATE kyc_states SET status = $1, failure_reason = $2, updated_at = now()
+		 WHERE user_id = $3`,
+		string(status), reason, userID); err != nil {
 		return nil, fmt.Errorf("kyc: update state: %w", err)
 	}
 

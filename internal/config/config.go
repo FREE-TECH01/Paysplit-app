@@ -65,9 +65,11 @@ type Config struct {
 
 	LogLevel string
 
-	VerificationProvider string
-	PaymentProvider      string
-	AllowFakeProviders   bool
+	VerificationProvider      string
+	PaymentProvider           string
+	AllowFakeProviders        bool
+	VerificationWebhookSecret string
+	KYCMatchThreshold         int32
 
 	ShutdownTimeout  time.Duration
 	ReadinessTimeout time.Duration
@@ -120,6 +122,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ReadinessTimeout, err = durationFromEnv(getenv, "READINESS_TIMEOUT", cfg.ReadinessTimeout); err != nil {
 		return Config{}, err
 	}
+	if cfg.KYCMatchThreshold, err = int32FromEnv(getenv, "KYC_MATCH_THRESHOLD", 90); err != nil {
+		return Config{}, err
+	}
+	cfg.VerificationWebhookSecret = strings.TrimSpace(getenv("VERIFICATION_WEBHOOK_SECRET"))
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -153,6 +159,12 @@ func (c Config) validate() error {
 	}
 	if c.ReadinessTimeout <= 0 {
 		return fmt.Errorf("config: READINESS_TIMEOUT must be greater than zero")
+	}
+	if c.KYCMatchThreshold < 1 || c.KYCMatchThreshold > 100 {
+		return fmt.Errorf("config: KYC_MATCH_THRESHOLD must be between 1 and 100; got %d", c.KYCMatchThreshold)
+	}
+	if c.VerificationProvider == "dojah" && c.VerificationWebhookSecret == "" {
+		return fmt.Errorf("config: VERIFICATION_WEBHOOK_SECRET is required for the dojah verification provider")
 	}
 
 	switch c.LogLevel {

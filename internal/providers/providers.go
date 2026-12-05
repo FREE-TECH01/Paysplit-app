@@ -19,12 +19,16 @@ type Adapters struct {
 type Options struct {
 	Verification string
 	Payment      string
+	// VerificationWebhookSecret enables signature checking on verification
+	// callbacks. An empty secret leaves the callback endpoint unregistered, so
+	// it can never accept an unsigned event.
+	VerificationWebhookSecret string
 }
 
 // New selects the named adapters. Real sandbox adapters are added as their
 // slices land; the fake adapters are the deterministic default for tests.
 func New(options Options) (Adapters, error) {
-	verification, err := newVerification(options.Verification)
+	verification, err := newVerification(options.Verification, options.VerificationWebhookSecret)
 	if err != nil {
 		return Adapters{}, err
 	}
@@ -35,10 +39,14 @@ func New(options Options) (Adapters, error) {
 	return Adapters{Verification: verification, Payment: payment}, nil
 }
 
-func newVerification(name string) (provider.VerificationProvider, error) {
+func newVerification(name, webhookSecret string) (provider.VerificationProvider, error) {
 	switch name {
 	case "fake":
-		return fake.NewVerification(), nil
+		verification := fake.NewVerification()
+		if webhookSecret != "" {
+			verification.SetWebhookSecret(webhookSecret)
+		}
+		return verification, nil
 	case "dojah":
 		return nil, fmt.Errorf("providers: verification adapter %q is not implemented yet", name)
 	default:

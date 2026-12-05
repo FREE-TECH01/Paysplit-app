@@ -33,8 +33,9 @@ func run() error {
 	logger.Debug("configuration loaded", "config", cfg.Redacted())
 
 	providerSet, err := providers.New(providers.Options{
-		Verification: cfg.VerificationProvider,
-		Payment:      cfg.PaymentProvider,
+		Verification:              cfg.VerificationProvider,
+		Payment:                   cfg.PaymentProvider,
+		VerificationWebhookSecret: cfg.VerificationWebhookSecret,
 	})
 	if err != nil {
 		return err
@@ -64,6 +65,8 @@ func run() error {
 		PaymentProvider:      providerSet.Payment,
 		Pool:                 pool,
 		JWTSecret:            cfg.JWTSecret,
+		KYCMatchThreshold:    int(cfg.KYCMatchThreshold),
+		WebhookSecretSet:     cfg.VerificationWebhookSecret != "",
 	})
 	if err != nil {
 		return err

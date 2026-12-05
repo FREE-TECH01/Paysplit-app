@@ -2,10 +2,13 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +17,8 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider/fake"
 	"github.com/FREE-TECH01/Paysplit-app/internal/testutil"
 )
+
+const webhookSecret = "dojah-shared-secret"
 
 type kycServer struct {
 	*authServer
@@ -29,6 +34,8 @@ func newKYCServer(t *testing.T) *kycServer {
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	verification := fake.NewVerification()
 
+	verification.SetWebhookSecret(webhookSecret)
+
 	handler, err := httpapi.New(httpapi.Dependencies{
 		Logger:               logger,
 		Database:             pool,
@@ -37,6 +44,7 @@ func newKYCServer(t *testing.T) *kycServer {
 		VerificationProvider: verification,
 		PaymentProvider:      fake.NewPayment(),
 		JWTSecret:            secret,
+		WebhookSecretSet:     true,
 	})
 	if err != nil {
 		t.Fatalf("httpapi.New() error = %v", err)
@@ -61,10 +69,9 @@ func (s *kycServer) verifiedUser(t *testing.T, email string) string {
 }
 
 type kycPayload struct {
-	Status            string  `json:"status"`
-	FailureReason     string  `json:"failure_reason"`
-	Attempts          int     `json:"attempts"`
-	ProviderReference *string `json:"provider_reference"`
+	Status        string `json:"status"`
+	FailureReason string `json:"failure_reason"`
+	Attempts      int    `json:"attempts"`
 }
 
 func decodeKYC(t *testing.T, body []byte) kycPayload {
@@ -76,6 +83,29 @@ func decodeKYC(t *testing.T, body []byte) kycPayload {
 		t.Fatalf("decode kyc from %s: %v", body, err)
 	}
 	return payload.KYC
+}
+
+// postWebhook posts a provider callback signed with the fake signature header.
+func (s *kycServer) postWebhook(t *testing.T, body, signature string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, s.url+"/webhooks/dojah", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new webhook request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if signature != "" {
+		req.Header.Set(fake.WebhookSignatureHeader, signature)
+	}
+	response, err := s.http.Do(req)
+	if err != nil {
+		t.Fatalf("post webhook: %v", err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read webhook body: %v", err)
+	}
+	return response.StatusCode, responseBody
 }
 
 const startBody = `{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`
@@ -101,8 +131,8 @@ func TestKYCStartApprovedAndStatus(t *testing.T) {
 	if state.Status != "approved" {
 		t.Errorf("reported status = %q, want approved", state.Status)
 	}
-	if state.ProviderReference == nil || *state.ProviderReference == "" {
-		t.Errorf("provider_reference = %v, want non-empty", state.ProviderReference)
+	if strings.Contains(string(body), "dojah-") {
+		t.Errorf("status payload leaks the provider reference: %s", body)
 	}
 }
 
@@ -147,8 +177,8 @@ func TestKYCStartMapsProviderUnavailable(t *testing.T) {
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", status, body)
 	}
-	if !strings.Contains(string(body), "service_unavailable") {
-		t.Errorf("body = %s, want service_unavailable code", body)
+	if !strings.Contains(string(body), "provider_unavailable") {
+		t.Errorf("body = %s, want provider_unavailable code", body)
 	}
 }
 
@@ -221,7 +251,7 @@ func TestKYCWebhookUpdatesPendingReview(t *testing.T) {
 	}
 
 	event := `{"ProviderReference":"dojah-pending","Status":"approved","Reason":""}`
-	status, body = s.post(t, "/webhooks/dojah", event, "")
+	status, body = s.postWebhook(t, event, webhookSecret)
 	if status != http.StatusOK {
 		t.Fatalf("webhook status = %d, want 200; body = %s", status, body)
 	}
@@ -248,7 +278,7 @@ func TestKYCWebhookIsIdempotent(t *testing.T) {
 
 	event := `{"ProviderReference":"dojah-dup","Status":"approved","Reason":""}`
 	for i := 0; i < 2; i++ {
-		status, body := s.post(t, "/webhooks/dojah", event, "")
+		status, body := s.postWebhook(t, event, webhookSecret)
 		if status != http.StatusOK {
 			t.Fatalf("webhook %d status = %d, want 200; body = %s", i+1, status, body)
 		}
@@ -265,21 +295,88 @@ func TestKYCWebhookIsIdempotent(t *testing.T) {
 
 func TestKYCWebhookRejectsBadSignature(t *testing.T) {
 	s := newKYCServer(t)
-	s.verification.SetWebhookSecret("dojah-shared-secret")
-
 	event := `{"ProviderReference":"dojah-x","Status":"approved","Reason":""}`
-	status, _ := s.post(t, "/webhooks/dojah", event, "")
+	status, _ := s.postWebhook(t, event, "")
 	if status != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", status)
+		t.Errorf("unsigned status = %d, want 401", status)
+	}
+	status, _ = s.postWebhook(t, event, "wrong-secret")
+	if status != http.StatusUnauthorized {
+		t.Errorf("wrong signature status = %d, want 401", status)
 	}
 }
 
 func TestKYCWebhookUnknownReference(t *testing.T) {
 	s := newKYCServer(t)
 	event := `{"ProviderReference":"does-not-exist","Status":"approved","Reason":""}`
-	status, body := s.post(t, "/webhooks/dojah", event, "")
-	if status != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400; body = %s", status, body)
+	status, body := s.postWebhook(t, event, webhookSecret)
+	if status != http.StatusNotFound {
+		t.Errorf("status = %d, want 404; body = %s", status, body)
+	}
+}
+
+func TestKYCWebhookNotMountedWithoutSecret(t *testing.T) {
+	pool, _ := testutil.Postgres(t)
+	logs := &safeBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	handler, err := httpapi.New(httpapi.Dependencies{
+		Logger:               logger,
+		Database:             pool,
+		Pool:                 pool,
+		ReadinessTimeout:     time.Second,
+		VerificationProvider: fake.NewVerification(),
+		PaymentProvider:      fake.NewPayment(),
+		JWTSecret:            "test-jwt-secret-that-is-long-enough",
+	})
+	if err != nil {
+		t.Fatalf("httpapi.New() error = %v", err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	resp, err := server.Client().Post(server.URL+"/webhooks/dojah", "application/json",
+		strings.NewReader(`{"ProviderReference":"x","Status":"approved"}`))
+	if err != nil {
+		t.Fatalf("post webhook: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 when no webhook secret is configured", resp.StatusCode)
+	}
+}
+
+func TestKYCConcurrentAttemptsStayWithinTheCap(t *testing.T) {
+	s := newKYCServer(t)
+	access := s.verifiedUser(t, "ada@example.com")
+	for i := 0; i < 20; i++ {
+		s.verification.QueueResult(provider.VerificationResult{
+			ProviderReference: "dojah-race-" + strconv.Itoa(i),
+			Status:            provider.VerificationActionRequired,
+			Reason:            "selfie unclear",
+		})
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.post(t, "/kyc/start", startBody, access)
+		}()
+	}
+	wg.Wait()
+
+	status, body := s.get(t, "/kyc/status", access)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d; body = %s", status, body)
+	}
+	state := decodeKYC(t, body)
+	if state.Attempts > 3 {
+		t.Errorf("attempts = %d, want at most 3", state.Attempts)
+	}
+	if state.Status != "action_required" && state.Status != "rejected" {
+		t.Errorf("status = %q, want action_required or rejected", state.Status)
 	}
 }
 

@@ -34,6 +34,12 @@ type Dependencies struct {
 	// optional so the walking-skeleton router keeps working without them.
 	Pool      *pgxpool.Pool
 	JWTSecret string
+	// KYCMatchThreshold is the minimum selfie match score for approval. Zero
+	// uses the kyc package default.
+	KYCMatchThreshold int
+	// WebhookSecretSet reports whether a verification callback secret is
+	// configured. The callback route is only mounted when one is.
+	WebhookSecretSet bool
 }
 
 // New builds the application router. It returns an error when a required
@@ -58,9 +64,13 @@ func New(deps Dependencies) (http.Handler, error) {
 	}
 	if deps.Pool != nil {
 		api.store = auth.NewStore(deps.Pool)
-		api.kyc = kyc.NewStore(deps.Pool)
+		api.kyc = kyc.NewStore(deps.Pool, deps.KYCMatchThreshold)
 	}
 	api.verification = deps.VerificationProvider
+	api.webhookSecretSet = deps.WebhookSecretSet
+	if deps.Pool != nil && deps.VerificationProvider == nil {
+		return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
+	}
 
 	router := chi.NewRouter()
 	router.Use(RequestID)
@@ -97,6 +107,7 @@ type api struct {
 	jwtSecret        string
 	limiter          *rateLimiter
 	verification     provider.VerificationProvider
+	webhookSecretSet bool
 }
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {

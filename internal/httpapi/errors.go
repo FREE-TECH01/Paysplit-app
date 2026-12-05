@@ -10,16 +10,17 @@ import (
 
 // Stable error codes. Clients switch on these, so they must not change.
 const (
-	CodeValidation         = "validation_error"
-	CodeBadRequest         = "bad_request"
-	CodeUnauthorized       = "unauthorized"
-	CodeForbidden          = "forbidden"
-	CodeNotFound           = "not_found"
-	CodeMethodNotAllowed   = "method_not_allowed"
-	CodeConflict           = "conflict"
-	CodeInternal           = "internal_error"
-	CodeServiceUnavailable = "service_unavailable"
-	CodeRateLimited        = "rate_limited"
+	CodeValidation          = "validation_error"
+	CodeBadRequest          = "bad_request"
+	CodeUnauthorized        = "unauthorized"
+	CodeForbidden           = "forbidden"
+	CodeNotFound            = "not_found"
+	CodeMethodNotAllowed    = "method_not_allowed"
+	CodeConflict            = "conflict"
+	CodeInternal            = "internal_error"
+	CodeServiceUnavailable  = "service_unavailable"
+	CodeProviderUnavailable = "provider_unavailable"
+	CodeRateLimited         = "rate_limited"
 )
 
 // APIError is an error with an HTTP status, a stable code, and a message safe
@@ -90,6 +91,14 @@ func MethodNotAllowed(message string) *APIError {
 
 func ServiceUnavailable(message string, checks map[string]any) *APIError {
 	return newAPIError(http.StatusServiceUnavailable, CodeServiceUnavailable, message, checks)
+}
+
+// ProviderUnavailable reports a provider timeout or 5xx. The action can be
+// retried later once the provider recovers.
+func ProviderUnavailable() *APIError {
+	return newAPIError(http.StatusServiceUnavailable, CodeProviderUnavailable,
+		"The verification provider is unavailable. Please try again later.",
+		map[string]any{"provider": "unavailable"})
 }
 
 func Internal(err error) *APIError {

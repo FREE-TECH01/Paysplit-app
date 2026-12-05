@@ -3,6 +3,8 @@ package kyc_test
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
@@ -23,7 +25,22 @@ func newFixture(t *testing.T) (*kyc.Store, *fake.Verification, string) {
 		t.Fatalf("find user: %v", err)
 	}
 	verification := fake.NewVerification()
-	return kyc.NewStore(pool), verification, userID
+	return kyc.NewStore(pool, 0), verification, userID
+}
+
+func newUser(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	pool, _ := testutil.Postgres(t)
+	authStore := auth.NewStore(pool)
+	_, _, err := authStore.Register(t.Context(), "Ada", "Lovelace", "ada@example.com", "correct-horse-12")
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	var userID string
+	if err := pool.QueryRow(t.Context(), `SELECT id FROM users WHERE email='ada@example.com'`).Scan(&userID); err != nil {
+		t.Fatalf("find user: %v", err)
+	}
+	return pool, userID
 }
 
 func startInput(idType, identifier string) kyc.StartInput {
@@ -66,8 +83,11 @@ func TestStartAndVerifyApproved(t *testing.T) {
 	if masked == "12345678901" {
 		t.Error("masked identifier equals the raw identifier")
 	}
-	if hash != "254aa24834397159edfb90c339c4d0d7c8ff0a0a0e1d4d138ff3d9d4d3f8d5" && len(hash) != 64 {
-		t.Errorf("identifier hash has unexpected shape: %q", hash)
+	if want := kyc.HashIdentifier("12345678901"); hash != want {
+		t.Errorf("identifier hash = %q, want %q", hash, want)
+	}
+	if hash == kyc.HashIdentifier("98765432109") {
+		t.Error("identifier hash does not depend on the identifier")
 	}
 	if ref != "dojah-ref-1" {
 		t.Errorf("provider reference = %q, want dojah-ref-1", ref)
@@ -156,6 +176,16 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 		t.Fatalf("status = %q, want pending_review", state.Status)
 	}
 
+	// A pending review resolves by callback, not by submitting again.
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-pending-2",
+		Status:            provider.VerificationApproved,
+		MatchScore:        99,
+	})
+	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); !kyc.IsPending(err) {
+		t.Errorf("Start() while pending error = %v, want pending", err)
+	}
+
 	updated, err := store.ApplyWebhook(ctx, "dojah-pending-1", provider.VerificationApproved, "")
 	if err != nil {
 		t.Fatalf("ApplyWebhook() error = %v", err)
@@ -171,6 +201,105 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 	}
 	if again.Status != string(provider.VerificationApproved) {
 		t.Errorf("duplicate webhook status = %q, want approved", again.Status)
+	}
+
+	// A later event must not move a decided Verification Status.
+	if _, err := store.ApplyWebhook(ctx, "dojah-pending-1", provider.VerificationRejected, "late"); !kyc.IsTerminal(err) {
+		t.Errorf("webhook after approval error = %v, want terminal", err)
+	}
+}
+
+func TestWebhookRejectsUnknownStatus(t *testing.T) {
+	store, verification, userID := newFixture(t)
+	ctx := t.Context()
+
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-pending-9",
+		Status:            provider.VerificationPendingReview,
+	})
+	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	for _, status := range []provider.VerificationStatus{"pending", "verified", ""} {
+		if _, err := store.ApplyWebhook(ctx, "dojah-pending-9", status, ""); !kyc.IsValidation(err) {
+			t.Errorf("status %q error = %v, want validation", status, err)
+		}
+	}
+	state, err := store.GetState(ctx, userID)
+	if err != nil {
+		t.Fatalf("GetState() error = %v", err)
+	}
+	if state.Status != string(provider.VerificationPendingReview) {
+		t.Errorf("status = %q, want pending_review to be unchanged", state.Status)
+	}
+}
+
+func TestWebhookRejectsSupersededReference(t *testing.T) {
+	store, verification, userID := newFixture(t)
+	ctx := t.Context()
+
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-old",
+		Status:            provider.VerificationPendingReview,
+	})
+	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if _, err := store.ApplyWebhook(ctx, "dojah-old", provider.VerificationRejected, "no match"); err != nil {
+		t.Fatalf("ApplyWebhook() error = %v", err)
+	}
+
+	// A replayed event for the superseded attempt must not resurrect it.
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-new",
+		Status:            provider.VerificationPendingReview,
+	})
+	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); !kyc.IsTerminal(err) {
+		t.Fatalf("Start() after rejection error = %v, want terminal", err)
+	}
+	if _, err := store.ApplyWebhook(ctx, "dojah-old", provider.VerificationApproved, ""); err == nil {
+		t.Error("replayed webhook = nil error, want refusal")
+	}
+}
+
+func TestApprovedBelowThresholdIsActionRequired(t *testing.T) {
+	store, verification, userID := newFixture(t)
+	ctx := t.Context()
+
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-low",
+		Status:            provider.VerificationApproved,
+		MatchScore:        kyc.DefaultMatchThreshold - 1,
+	})
+	state, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901"))
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if state.Status != string(provider.VerificationActionRequired) {
+		t.Errorf("status = %q, want action_required for a below-threshold match", state.Status)
+	}
+	if state.FailureReason == "" {
+		t.Error("failure reason is empty, want an explanation")
+	}
+}
+
+func TestMatchThresholdIsConfigurable(t *testing.T) {
+	pool, userID := newUser(t)
+	verification := fake.NewVerification()
+	ctx := t.Context()
+	store := kyc.NewStore(pool, 50)
+
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-tuned",
+		Status:            provider.VerificationApproved,
+		MatchScore:        60,
+	})
+	state, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901"))
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if state.Status != string(provider.VerificationApproved) {
+		t.Errorf("status = %q, want approved at a 50 threshold", state.Status)
 	}
 }
 

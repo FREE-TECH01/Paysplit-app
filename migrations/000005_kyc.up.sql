@@ -13,7 +13,8 @@ CREATE TABLE kyc_verifications (
  identifier_masked TEXT NOT NULL,
  identifier_hash TEXT NOT NULL,
  provider_reference TEXT NOT NULL UNIQUE,
- status TEXT NOT NULL,
+ status TEXT NOT NULL
+   CHECK (status IN ('pending_review', 'action_required', 'approved', 'rejected')),
  reason TEXT NOT NULL DEFAULT '',
  match_score INTEGER NOT NULL DEFAULT 0,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -22,7 +23,9 @@ CREATE INDEX kyc_verifications_user_id_idx ON kyc_verifications (user_id);
 
 CREATE TABLE kyc_states (
  user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
- status TEXT NOT NULL DEFAULT 'not_started',
+ status TEXT NOT NULL DEFAULT 'not_started'
+   CHECK (status IN ('not_started', 'in_progress', 'pending_review', 'action_required',
+                     'approved', 'rejected', 're_verification_required')),
  failure_reason TEXT NOT NULL DEFAULT '',
  attempts INTEGER NOT NULL DEFAULT 0,
  provider_reference TEXT,
