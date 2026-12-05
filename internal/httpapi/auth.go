@@ -24,13 +24,17 @@ func (a *api) authRoutes(router chi.Router) {
 		r.Post("/resend-verification", a.handleResend)
 		r.Post("/login", a.handleLogin)
 		r.Post("/refresh", a.handleRefresh)
+		r.Post("/forgot-password", a.handleForgotPassword)
+		r.Post("/reset-password", a.handleResetPassword)
 		r.With(a.authenticate).Post("/logout", a.handleLogout)
+		r.With(a.authenticate).Post("/password", a.handleChangePassword)
 	})
 
 	router.Route("/me", func(r chi.Router) {
 		r.Use(a.authenticate)
 		r.Get("/", a.handleMe)
 		r.Patch("/", a.handlePatchMe)
+		r.Post("/export", a.handleExport)
 	})
 }
 
@@ -328,4 +332,111 @@ func validationMessage(err error) string {
 		}
 	}
 	return "The request is invalid."
+}
+
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+// handleForgotPassword always responds 202 with the same message, whether or
+// not the account exists, so registered addresses cannot be enumerated.
+func (a *api) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req forgotPasswordRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Email) == "" {
+		WriteError(w, r, a.logger, Validation("An email address is required."))
+		return
+	}
+	_, _ = a.store.RequestPasswordReset(r.Context(), req.Email)
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"message": "If an account exists for this email, a password reset email has been sent.",
+	})
+}
+
+type resetPasswordRequest struct {
+	Token           string `json:"token"`
+	Password        string `json:"password"`
+	ConfirmPassword string `json:"confirm_password"`
+}
+
+func (a *api) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	var req resetPasswordRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Token) == "" {
+		WriteError(w, r, a.logger, Validation("A reset token is required."))
+		return
+	}
+	if req.Password != req.ConfirmPassword {
+		WriteError(w, r, a.logger, Validation("Password and confirm password do not match."))
+		return
+	}
+	if err := a.store.ResetPassword(r.Context(), req.Token, req.Password); err != nil {
+		if auth.IsValidation(err) {
+			WriteError(w, r, a.logger, Validation(validationMessage(err)))
+			return
+		}
+		WriteError(w, r, a.logger, BadRequest("The reset link is invalid or has expired."))
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"message": "Your password has been reset. All sessions were revoked; please log in again.",
+	})
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	Password        string `json:"password"`
+	ConfirmPassword string `json:"confirm_password"`
+}
+
+func (a *api) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	authCtx, ok := authFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
+		return
+	}
+	var req changePasswordRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.CurrentPassword == "" {
+		WriteError(w, r, a.logger, Validation("The current password is required."))
+		return
+	}
+	if req.Password != req.ConfirmPassword {
+		WriteError(w, r, a.logger, Validation("Password and confirm password do not match."))
+		return
+	}
+	if err := a.store.ChangePassword(r.Context(), authCtx.user.ID, req.CurrentPassword, req.Password, authCtx.session.ID); err != nil {
+		switch {
+		case auth.IsInvalidCredentials(err):
+			WriteError(w, r, a.logger, Unauthorized("The current password is incorrect."))
+		case auth.IsValidation(err):
+			WriteError(w, r, a.logger, Validation(validationMessage(err)))
+		default:
+			WriteError(w, r, a.logger, Internal(err))
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"message": "Your password has been changed. Other sessions were revoked.",
+	})
+}
+
+func (a *api) handleExport(w http.ResponseWriter, r *http.Request) {
+	authCtx, ok := authFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
+		return
+	}
+	exported, err := a.store.ExportUser(r.Context(), authCtx.user.ID)
+	if err != nil {
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"user": exported})
 }

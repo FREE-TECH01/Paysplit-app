@@ -354,6 +354,10 @@ func (s *Store) Login(ctx context.Context, email, password string) (*Session, *U
 		sessionID, HashToken(raw)); err != nil {
 		return nil, nil, "", fmt.Errorf("auth: record refresh token: %w", err)
 	}
+	if err := notify(ctx, tx, user.ID, "new_login", "New login",
+		"A new session started on your account. If this was not you, change your password."); err != nil {
+		return nil, nil, "", err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, "", fmt.Errorf("auth: commit session: %w", err)
 	}

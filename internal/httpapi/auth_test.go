@@ -363,3 +363,135 @@ func TestAuthRateLimits(t *testing.T) {
 		t.Error("60 rapid login attempts never hit 429; want rate limiting")
 	}
 }
+
+func TestForgotResetChangeExportFlow(t *testing.T) {
+	s := newAuthServer(t)
+	registerHelper(t, s, "ada@example.com")
+	verifyHelper(t, s, "ada@example.com")
+
+	// Unknown email: same 202, no outbox row.
+	status, _ := s.post(t, "/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
+	if status != http.StatusAccepted {
+		t.Fatalf("forgot (unknown) status = %d, want 202", status)
+	}
+	var unknownCount int
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM outbox WHERE type='password_reset' AND recipient='nobody@example.com'`).Scan(&unknownCount); err != nil {
+		t.Fatalf("count outbox: %v", err)
+	}
+	if unknownCount != 0 {
+		t.Errorf("outbox rows for unknown email = %d, want 0", unknownCount)
+	}
+
+	// Known email: 202 and one outbox row.
+	status, _ = s.post(t, "/auth/forgot-password", `{"email":"ada@example.com"}`, "")
+	if status != http.StatusAccepted {
+		t.Fatalf("forgot status = %d, want 202", status)
+	}
+	var token string
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT payload->>'token' FROM outbox WHERE type='password_reset' AND recipient='ada@example.com' ORDER BY created_at DESC LIMIT 1`).Scan(&token); err != nil {
+		t.Fatalf("read reset token: %v", err)
+	}
+
+	// Reset with mismatched confirmation is rejected.
+	status, _ = s.post(t, "/auth/reset-password",
+		`{"token":"`+token+`","password":"new-password-99","confirm_password":"other-pass-11"}`, "")
+	if status != http.StatusUnprocessableEntity {
+		t.Errorf("mismatched reset status = %d, want 422", status)
+	}
+
+	// Reset works; old password dies; token is single-use.
+	access, _ := loginHelper(t, s, "ada@example.com")
+	status, body := s.post(t, "/auth/reset-password",
+		`{"token":"`+token+`","password":"new-password-99","confirm_password":"new-password-99"}`, "")
+	if status != http.StatusOK {
+		t.Fatalf("reset status = %d, want 200; body = %s", status, body)
+	}
+	status, _ = s.post(t, "/auth/login", `{"email":"ada@example.com","password":"correct-horse-12"}`, "")
+	if status != http.StatusUnauthorized {
+		t.Errorf("login with old password status = %d, want 401", status)
+	}
+	status, _ = s.get(t, "/me", access)
+	if status != http.StatusUnauthorized {
+		t.Errorf("GET /me with pre-reset token status = %d, want 401 (sessions revoked)", status)
+	}
+	status, _ = s.post(t, "/auth/reset-password",
+		`{"token":"`+token+`","password":"another-pass-11","confirm_password":"another-pass-11"}`, "")
+	if status == http.StatusOK {
+		t.Error("reused reset token still works; want rejection")
+	}
+
+	// Authenticated change requires current password and revokes others.
+	status, body = s.post(t, "/auth/login",
+		`{"email":"ada@example.com","password":"new-password-99"}`, "")
+	if status != http.StatusOK {
+		t.Fatalf("login with new password status = %d, want 200; body = %s", status, body)
+	}
+	var fresh struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &fresh); err != nil {
+		t.Fatalf("decode login: %v", err)
+	}
+	access = fresh.AccessToken
+	status, _ = s.post(t, "/auth/password",
+		`{"current_password":"wrong-password-99","password":"third-pass-33","confirm_password":"third-pass-33"}`, access)
+	if status != http.StatusUnauthorized {
+		t.Errorf("change with wrong current status = %d, want 401", status)
+	}
+	status, _ = s.post(t, "/auth/password",
+		`{"current_password":"new-password-99","password":"third-pass-33","confirm_password":"third-pass-33"}`, access)
+	if status != http.StatusOK {
+		t.Fatalf("change status = %d, want 200", status)
+	}
+
+	// Export returns profile JSON without secrets.
+	status, body = s.post(t, "/me/export", "", access)
+	if status != http.StatusOK {
+		t.Fatalf("export status = %d, want 200; body = %s", status, body)
+	}
+	var exported struct {
+		User map[string]any `json:"user"`
+	}
+	if err := json.Unmarshal(body, &exported); err != nil {
+		t.Fatalf("decode export: %v", err)
+	}
+	for _, key := range []string{"password_hash", "password", "token", "secret", "bvn", "nin", "account_number"} {
+		if _, ok := exported.User[key]; ok {
+			t.Errorf("export contains %q; want secrets excluded", key)
+		}
+	}
+	if exported.User["email"] != "ada@example.com" {
+		t.Errorf("export email = %v, want ada@example.com", exported.User["email"])
+	}
+
+	// New-login notification exists.
+	var notifCount int
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE type='new_login'`).Scan(&notifCount); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if notifCount < 1 {
+		t.Error("new_login notifications = 0, want at least 1")
+	}
+}
+
+func TestRecoveryRateLimits(t *testing.T) {
+	s := newAuthServer(t)
+
+	var limited bool
+	for i := 0; i < 60; i++ {
+		status, _ := s.post(t, "/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
+		if status == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+		if status != http.StatusAccepted {
+			t.Fatalf("forgot attempt %d status = %d, want 202 or 429", i, status)
+		}
+	}
+	if !limited {
+		t.Error("60 rapid forgot-password attempts never hit 429; want rate limiting")
+	}
+}
