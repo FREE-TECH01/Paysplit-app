@@ -1,0 +1,11 @@
+.git
+.gitignore
+.scratch
+docs
+*.md
+!README.md
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore

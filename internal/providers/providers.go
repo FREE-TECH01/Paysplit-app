@@ -1,0 +1,58 @@
+// Package providers selects concrete adapters for the provider ports at process
+// startup. Application code receives the port interfaces, never the adapters.
+package providers
+
+import (
+	"fmt"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
+	"github.com/FREE-TECH01/Paysplit-app/internal/provider/fake"
+)
+
+// Set is the provider adapters selected for one running process.
+type Set struct {
+	Verification provider.VerificationProvider
+	Payment      provider.PaymentProvider
+}
+
+// Options names the adapters to select.
+type Options struct {
+	Verification string
+	Payment      string
+}
+
+// New selects the named adapters. Real sandbox adapters are added as their
+// slices land; the fake adapters are the deterministic default for tests.
+func New(options Options) (Set, error) {
+	verification, err := newVerification(options.Verification)
+	if err != nil {
+		return Set{}, err
+	}
+	payment, err := newPayment(options.Payment)
+	if err != nil {
+		return Set{}, err
+	}
+	return Set{Verification: verification, Payment: payment}, nil
+}
+
+func newVerification(name string) (provider.VerificationProvider, error) {
+	switch name {
+	case "fake":
+		return fake.NewVerification(), nil
+	case "dojah":
+		return nil, fmt.Errorf("providers: verification adapter %q is not implemented yet", name)
+	default:
+		return nil, fmt.Errorf("providers: unknown verification adapter %q", name)
+	}
+}
+
+func newPayment(name string) (provider.PaymentProvider, error) {
+	switch name {
+	case "fake":
+		return fake.NewPayment(), nil
+	case "paystack":
+		return nil, fmt.Errorf("providers: payment adapter %q is not implemented yet", name)
+	default:
+		return nil, fmt.Errorf("providers: unknown payment adapter %q", name)
+	}
+}

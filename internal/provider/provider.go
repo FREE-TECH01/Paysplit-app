@@ -1,0 +1,156 @@
+// Package provider defines the ports through which PaySplit talks to third-party
+// identity and payment providers. The ledger, split engine, and scheduler must
+// depend only on these interfaces, never on a concrete provider SDK.
+package provider
+
+import (
+	"context"
+	"net/http"
+)
+
+// VerificationStatus is the normalized outcome of an identity check.
+type VerificationStatus string
+
+const (
+	VerificationApproved        VerificationStatus = "approved"
+	VerificationActionRequired  VerificationStatus = "action_required"
+	VerificationRejected        VerificationStatus = "rejected"
+	VerificationPendingReview   VerificationStatus = "pending_review"
+	VerificationProviderFailure VerificationStatus = "provider_unavailable"
+)
+
+// IdentifierType is the kind of Nigerian identity number supplied for KYC.
+type IdentifierType string
+
+const (
+	IdentifierBVN IdentifierType = "bvn"
+	IdentifierNIN IdentifierType = "nin"
+)
+
+// VerificationRequest is the identity and selfie payload sent for KYC. Values
+// in this struct are sensitive and must never be logged.
+type VerificationRequest struct {
+	UserID         string
+	Country        string
+	IdentifierType IdentifierType
+	Identifier     string
+	SelfieBase64   string
+}
+
+// VerificationResult is the normalized provider response. Raw identity data is
+// not part of the result.
+type VerificationResult struct {
+	ProviderReference string
+	Status            VerificationStatus
+	Reason            string
+	MatchScore        int
+}
+
+// VerificationEvent is a normalized asynchronous verification callback.
+type VerificationEvent struct {
+	EventID           string
+	ProviderReference string
+	Status            VerificationStatus
+	Reason            string
+}
+
+// VerificationProvider performs identity verification and parses its webhooks.
+type VerificationProvider interface {
+	VerifyIdentity(ctx context.Context, request VerificationRequest) (VerificationResult, error)
+	ParseWebhook(ctx context.Context, headers http.Header, body []byte) (VerificationEvent, error)
+}
+
+// SalaryAccountStatus is the normalized state of a provisioned Salary Account.
+type SalaryAccountStatus string
+
+const (
+	SalaryAccountPending  SalaryAccountStatus = "pending"
+	SalaryAccountActive   SalaryAccountStatus = "active"
+	SalaryAccountFailed   SalaryAccountStatus = "failed"
+	SalaryAccountDisabled SalaryAccountStatus = "disabled"
+)
+
+// TransferStatus is the normalized state of an external Transfer.
+type TransferStatus string
+
+const (
+	TransferPending    TransferStatus = "pending"
+	TransferProcessing TransferStatus = "processing"
+	TransferSuccess    TransferStatus = "success"
+	TransferFailed     TransferStatus = "failed"
+	TransferRetrying   TransferStatus = "retrying"
+)
+
+// ProvisionRequest asks the payment provider for a dedicated Salary Account.
+type ProvisionRequest struct {
+	UserID        string
+	Email         string
+	Country       string
+	PreferredBank string
+}
+
+// SalaryAccount is the provider's view of a Salary Account. AccountNumber is
+// sensitive and must never be logged.
+type SalaryAccount struct {
+	ProviderReference string
+	AccountNumber     string
+	AccountName       string
+	BankName          string
+	Status            SalaryAccountStatus
+}
+
+// Bank is one entry in the payment provider's bank list.
+type Bank struct {
+	Code string
+	Name string
+}
+
+// ResolveAccountRequest asks the provider to confirm an external account name.
+type ResolveAccountRequest struct {
+	AccountNumber string
+	BankCode      string
+}
+
+// ResolvedAccount is a confirmed external account.
+type ResolvedAccount struct {
+	AccountName string
+}
+
+// TransferRequest is a single idempotent external payment attempt. Reference is
+// stable across retries so the provider can deduplicate.
+type TransferRequest struct {
+	Reference     string
+	AmountMinor   int64
+	Currency      string
+	AccountNumber string
+	BankCode      string
+	AccountName   string
+	Narration     string
+}
+
+// TransferResult is the normalized provider view of a Transfer.
+type TransferResult struct {
+	Reference     string
+	Status        TransferStatus
+	FailureReason string
+}
+
+// PaymentEvent is a normalized payment provider webhook.
+type PaymentEvent struct {
+	EventID     string
+	Type        string
+	Reference   string
+	AmountMinor int64
+	Currency    string
+}
+
+// PaymentProvider provisions Salary Accounts, resolves beneficiaries, moves
+// money, and verifies payment webhooks.
+type PaymentProvider interface {
+	ProvisionSalaryAccount(ctx context.Context, request ProvisionRequest) (SalaryAccount, error)
+	ListBanks(ctx context.Context) ([]Bank, error)
+	ResolveAccount(ctx context.Context, request ResolveAccountRequest) (ResolvedAccount, error)
+	InitiateTransfer(ctx context.Context, request TransferRequest) (TransferResult, error)
+	LookupTransfer(ctx context.Context, reference string) (TransferResult, error)
+	ParseWebhook(ctx context.Context, headers http.Header, body []byte) (PaymentEvent, error)
+}

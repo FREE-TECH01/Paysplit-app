@@ -1,0 +1,178 @@
+# PaySplit Backend
+
+PaySplit routes confirmed salary payments from a User's dedicated Salary Account
+into Wallets and Beneficiaries according to the User's Split Rules.
+
+This repository currently contains the **walking skeleton**: configuration with
+production safety checks, PostgreSQL and migrations, the HTTP router and error
+envelope, health/readiness endpoints, request IDs, structured JSON logs, and the
+`VerificationProvider` / `PaymentProvider` ports with deterministic fake
+adapters. Domain features land in later slices.
+
+The implementation is governed by `GLOSSARY.md` and the ADRs in `docs/adr/`.
+
+## Requirements
+
+- Go 1.27+
+- PostgreSQL 16+ (18 is used in CI)
+
+## Run locally
+
+```sh
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/paysplit?sslmode=disable'
+go run ./cmd/api
+```
+
+The service applies embedded migrations on startup (disable with
+`DB_MIGRATE_ON_START=false`), then listens on `:8080`.
+
+```sh
+curl -i http://localhost:8080/healthz
+curl -i http://localhost:8080/readyz
+```
+
+## Configuration
+
+Configuration comes only from environment variables. See `.env.example`.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `APP_ENV` | `development` | `development`, `test`, or `production`. |
+| `HTTP_ADDR` | `:8080` | Listen address. |
+| `DATABASE_URL` | _(required)_ | `postgres://` or `postgresql://` URL including a database name. |
+| `DB_MAX_CONNS` | `10` | Maximum pgx pool connections. |
+| `DB_MIGRATE_ON_START` | `true` | Apply embedded migrations before serving. |
+| `JWT_SECRET` | development value | At least 32 characters in production; development values are rejected. |
+| `ENCRYPTION_KEY` | development value | Base64 of exactly 32 bytes for AES-256-GCM. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `VERIFICATION_PROVIDER` | `fake` | `fake` or `dojah` (the real adapter lands in a later slice). |
+| `PAYMENT_PROVIDER` | `fake` | `fake` or `paystack` (the real adapter lands in a later slice). |
+| `ALLOW_FAKE_PROVIDERS` | `false` | Production refuses fake adapters unless this is explicitly `true`. |
+| `SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown budget. |
+| `READINESS_TIMEOUT` | `2s` | PostgreSQL ping budget for readiness. |
+
+### Production safety
+
+The service refuses to start in `APP_ENV=production` when:
+
+- `JWT_SECRET` is missing, shorter than 32 characters, or a known development
+  value.
+- `ENCRYPTION_KEY` is missing, not base64, not exactly 32 bytes, or the
+  development key.
+- a fake provider is selected without `ALLOW_FAKE_PROVIDERS=true`.
+- `DATABASE_URL` explicitly sets `sslmode=disable`.
+
+Secrets are never included in configuration logs. `Config.Redacted()` masks the
+database password and secret-like query parameters.
+
+## Operations endpoints
+
+Both endpoints return JSON and always carry an `X-Request-ID` response header.
+
+`GET /healthz` — liveness. Does not touch PostgreSQL.
+
+```json
+{"status":"ok"}
+```
+
+`GET /readyz` — readiness. Pings PostgreSQL within `READINESS_TIMEOUT`.
+
+```json
+{"status":"ready"}
+```
+
+When PostgreSQL is unavailable, readiness returns `503 Service Unavailable` with
+the standard error envelope:
+
+```json
+{
+  "error": {
+    "code": "service_unavailable",
+    "message": "The service is not ready to accept traffic.",
+    "details": {"postgres": "unavailable"},
+    "request_id": "..."
+  }
+}
+```
+
+## Error envelope
+
+Every error response uses this shape:
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "The requested resource was not found.",
+    "details": {},
+    "request_id": "39b1f0b3a1c94f6b9d0d4a5e8e7c2f10"
+  }
+}
+```
+
+`details` is always an object. The `request_id` matches `X-Request-ID`. Stable
+codes currently emitted by the skeleton are `not_found`, `method_not_allowed`,
+`internal_error`, and `service_unavailable`; later slices add the domain codes
+listed in the spec.
+
+## Request IDs and logs
+
+- A well-formed client `X-Request-ID` (8–128 characters of letters, digits,
+  `.`, `_`, `-`) is propagated; anything else is replaced with a random ID.
+- Logs are single-line JSON on stdout and include `request_id`, method, path,
+  status, response bytes, and duration.
+- Logs deliberately exclude query strings, headers, request bodies, and response
+  bodies. Raw identity data, account numbers, secrets, and tokens must never be
+  logged.
+
+## Provider ports and fakes
+
+`internal/provider` defines the two ports from ADR 0004:
+
+- `VerificationProvider` — identity verification and verification webhooks.
+- `PaymentProvider` — Salary Account provisioning, bank list, account
+  resolution, Transfer initiation/lookup, and payment webhooks.
+
+`internal/providers` selects adapters once at process startup from
+`VERIFICATION_PROVIDER` and `PAYMENT_PROVIDER`. Application code receives only
+the interfaces. The deterministic fakes in `internal/provider/fake` can queue
+results and errors, so later HTTP tests can exercise failure, retry, and webhook
+paths without introducing another seam.
+
+## Tests
+
+```sh
+go test ./...
+```
+
+HTTP integration tests are the primary seam: they start the real router, send
+real HTTP requests, and use a real PostgreSQL database. They create an isolated
+schema per test, apply the embedded migrations, and drop the schema afterwards.
+Set `TEST_DATABASE_URL` (or `DATABASE_URL`) to run them:
+
+```sh
+TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/paysplit_test?sslmode=disable' \
+  go test ./...
+```
+
+Without a database URL those tests skip; CI always provides PostgreSQL.
+
+## Migrations
+
+SQL files live in `migrations/` and are embedded in the binary by
+`migrations/migrations.go`. The service applies them on startup unless
+`DB_MIGRATE_ON_START=false`. Add files using golang-migrate naming:
+
+```
+migrations/000002_description.up.sql
+migrations/000002_description.down.sql
+```
+
+## Container
+
+```sh
+docker build -t paysplit-api .
+docker run --rm -p 8080:8080 \
+  -e DATABASE_URL='postgres://...' \
+  paysplit-api
+```

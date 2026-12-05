@@ -1,0 +1,92 @@
+// Package httpapi implements the HTTP surface: routing, middleware, the
+// standard error envelope, and operations endpoints.
+package httpapi
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
+)
+
+// Pinger is the subset of the PostgreSQL pool the readiness endpoint needs.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
+// Dependencies are the collaborators the HTTP surface needs. Provider ports are
+// injected here so later slices can use them without changing process startup.
+type Dependencies struct {
+	Logger               *slog.Logger
+	Database             Pinger
+	ReadinessTimeout     time.Duration
+	VerificationProvider provider.VerificationProvider
+	PaymentProvider      provider.PaymentProvider
+}
+
+// New builds the application router. It returns an error when a required
+// dependency is missing so misconfiguration fails at startup.
+func New(deps Dependencies) (http.Handler, error) {
+	if deps.Logger == nil {
+		return nil, fmt.Errorf("httpapi: Logger is required")
+	}
+	if deps.Database == nil {
+		return nil, fmt.Errorf("httpapi: Database is required")
+	}
+	if deps.ReadinessTimeout <= 0 {
+		deps.ReadinessTimeout = 2 * time.Second
+	}
+
+	api := &api{
+		logger:           deps.Logger,
+		database:         deps.Database,
+		readinessTimeout: deps.ReadinessTimeout,
+	}
+
+	router := chi.NewRouter()
+	router.Use(RequestID)
+	router.Use(SecurityHeaders)
+	router.Use(Recover(deps.Logger))
+	router.Use(LogRequests(deps.Logger))
+
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		WriteError(w, r, deps.Logger, NotFound("The requested resource was not found."))
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		WriteError(w, r, deps.Logger, MethodNotAllowed("The request method is not allowed for this resource."))
+	})
+
+	router.Get("/healthz", api.health)
+	router.Get("/readyz", api.ready)
+
+	return router, nil
+}
+
+type api struct {
+	logger           *slog.Logger
+	database         Pinger
+	readinessTimeout time.Duration
+}
+
+func (a *api) health(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *api) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), a.readinessTimeout)
+	defer cancel()
+
+	if err := a.database.Ping(ctx); err != nil {
+		WriteError(w, r, a.logger, ServiceUnavailable(
+			"The service is not ready to accept traffic.",
+			map[string]any{"postgres": "unavailable"},
+		))
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}

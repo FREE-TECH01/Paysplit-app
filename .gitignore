@@ -1,0 +1,18 @@
+# Build artifacts
+/paysplit-api
+/bin/
+/out/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Test and coverage output
+coverage.out
+*.test
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
