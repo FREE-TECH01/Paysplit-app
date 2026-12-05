@@ -84,8 +84,8 @@ func (s *Store) RequestPasswordReset(ctx context.Context, email string) (string,
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
-		 VALUES ($1, $2, $3, now() + interval '1 hour')`,
-		tokenID, userID, HashToken(token)); err != nil {
+		 VALUES ($1, $2, $3, $4)`,
+		tokenID, userID, HashToken(token), time.Now().Add(PasswordResetTokenTTL)); err != nil {
 		return "", fmt.Errorf("auth: insert reset token: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
@@ -200,23 +200,6 @@ func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, new
 		return fmt.Errorf("auth: commit password change: %w", err)
 	}
 	return nil
-}
-
-// RecordLoginAlert records a new-login in-app notification.
-func (s *Store) RecordLoginAlert(ctx context.Context, userID, sessionID string) error {
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO notifications (id, user_id, type, title, body) VALUES ($1, $2, 'new_login', $3, $4)`,
-		mustID("ntf_"), userID, "New login",
-		"A new session started on your account. If this was not you, change your password.")
-	return err
-}
-
-func mustID(prefix string) string {
-	id, err := newID(prefix)
-	if err != nil {
-		panic(err)
-	}
-	return id
 }
 
 // ExportUser returns the user's data as JSON-safe fields, excluding secrets,
