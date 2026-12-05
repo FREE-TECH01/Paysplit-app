@@ -152,32 +152,6 @@ func TestExpectedSalaryDayIsValidatedAndStored(t *testing.T) {
 	}
 }
 
-func TestNewSalaryAccountHasZeroBalanceInNaira(t *testing.T) {
-	pool, userID := newUser(t)
-	ctx := context.Background()
-	payment := fake.NewPayment()
-	store := salary.NewStore(pool)
-
-	if _, err := store.Provision(ctx, payment, userID, "ada@example.com"); err != nil {
-		t.Fatalf("Provision() error = %v", err)
-	}
-
-	balance, err := store.Balance(ctx, userID)
-	if err != nil {
-		t.Fatalf("Balance() error = %v", err)
-	}
-	if balance.AmountMinor != 0 {
-		t.Errorf("balance = %d, want 0 for a new account", balance.AmountMinor)
-	}
-	if balance.Currency != "NGN" {
-		t.Errorf("currency = %q, want NGN", balance.Currency)
-	}
-
-	if _, err := store.Balance(ctx, "no-such-user"); err == nil {
-		t.Error("Balance() for a user without an account = nil error, want not found")
-	}
-}
-
 func TestConcurrentProvisioningIssuesOneAccount(t *testing.T) {
 	pool, userID := newUser(t)
 	ctx := context.Background()

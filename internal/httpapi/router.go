@@ -14,6 +14,7 @@ import (
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
+	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
 )
@@ -40,7 +41,10 @@ type Dependencies struct {
 	KYCMatchThreshold int
 	// WebhookSecretSet reports whether a verification callback secret is
 	// configured. The callback route is only mounted when one is.
-	WebhookSecretSet bool
+	// PaymentWebhookSecretSet reports whether a payment callback secret is
+	// configured. The payment callback route is only mounted when one is.
+	PaymentWebhookSecretSet bool
+	WebhookSecretSet        bool
 }
 
 // New builds the application router. It returns an error when a required
@@ -67,10 +71,12 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.store = auth.NewStore(deps.Pool)
 		api.kyc = kyc.NewStore(deps.Pool, deps.KYCMatchThreshold)
 		api.salary = salary.NewStore(deps.Pool)
+		api.ledger = ledger.NewStore(deps.Pool)
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
 	api.webhookSecretSet = deps.WebhookSecretSet
+	api.paymentWebhookSecretSet = deps.PaymentWebhookSecretSet
 	if deps.Pool != nil {
 		if deps.VerificationProvider == nil {
 			return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
@@ -104,23 +110,26 @@ func New(deps Dependencies) (http.Handler, error) {
 	}
 	if api.salary != nil {
 		api.salaryRoutes(router)
+		api.paystackWebhookRoutes(router)
 	}
 
 	return router, nil
 }
 
 type api struct {
-	logger           *slog.Logger
-	database         Pinger
-	readinessTimeout time.Duration
-	store            *auth.Store
-	kyc              *kyc.Store
-	salary           *salary.Store
-	jwtSecret        string
-	limiter          *rateLimiter
-	verification     provider.VerificationProvider
-	payment          provider.PaymentProvider
-	webhookSecretSet bool
+	logger                  *slog.Logger
+	database                Pinger
+	readinessTimeout        time.Duration
+	store                   *auth.Store
+	kyc                     *kyc.Store
+	salary                  *salary.Store
+	ledger                  *ledger.Store
+	jwtSecret               string
+	limiter                 *rateLimiter
+	verification            provider.VerificationProvider
+	payment                 provider.PaymentProvider
+	webhookSecretSet        bool
+	paymentWebhookSecretSet bool
 }
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {

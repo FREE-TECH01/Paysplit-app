@@ -274,19 +274,3 @@ func (s *Store) SetExpectedSalaryDay(ctx context.Context, userID string, day int
 	account.ExpectedSalaryDay = &day
 	return account, nil
 }
-
-// Balance reports the user's Salary Account balance. Provisioning creates the
-// account with a zero balance in NGN; ledger-derived balances land with the
-// ledger slice.
-func (s *Store) Balance(ctx context.Context, userID string) (Balance, error) {
-	if _, err := s.Get(ctx, userID); err != nil {
-		return Balance{}, err
-	}
-	return Balance{AmountMinor: 0, Currency: "NGN"}, nil
-}
-
-// Balance is a Salary Account balance in minor units.
-type Balance struct {
-	AmountMinor int64
-	Currency    string
-}

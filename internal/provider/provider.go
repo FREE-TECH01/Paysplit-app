@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 )
 
 var (
@@ -157,6 +158,11 @@ type PaymentEvent struct {
 	Reference   string
 	AmountMinor int64
 	Currency    string
+	// Destination is the provider account the credit landed in, which is how
+	// a salary credit is attributed to a User.
+	Destination string
+	// OccurredAt is when the provider recorded the credit.
+	OccurredAt time.Time
 }
 
 // PaymentProvider provisions Salary Accounts, resolves beneficiaries, moves

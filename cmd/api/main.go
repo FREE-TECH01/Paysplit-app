@@ -33,9 +33,10 @@ func run() error {
 	logger.Debug("configuration loaded", "config", cfg.Redacted())
 
 	providerSet, err := providers.New(providers.Options{
-		Verification:              cfg.VerificationProvider,
-		Payment:                   cfg.PaymentProvider,
-		VerificationWebhookSecret: cfg.VerificationWebhookSecret,
+		Verification: cfg.VerificationProvider,
+		Payment:      cfg.PaymentProvider,
+
+		PaymentWebhookSecret: cfg.PaymentWebhookSecret,
 	})
 	if err != nil {
 		return err
@@ -58,15 +59,16 @@ func run() error {
 	defer pool.Close()
 
 	handler, err := httpapi.New(httpapi.Dependencies{
-		Logger:               logger,
-		Database:             pool,
-		ReadinessTimeout:     cfg.ReadinessTimeout,
-		VerificationProvider: providerSet.Verification,
-		PaymentProvider:      providerSet.Payment,
-		Pool:                 pool,
-		JWTSecret:            cfg.JWTSecret,
-		KYCMatchThreshold:    int(cfg.KYCMatchThreshold),
-		WebhookSecretSet:     cfg.VerificationWebhookSecret != "",
+		Logger:                  logger,
+		Database:                pool,
+		ReadinessTimeout:        cfg.ReadinessTimeout,
+		VerificationProvider:    providerSet.Verification,
+		PaymentProvider:         providerSet.Payment,
+		Pool:                    pool,
+		JWTSecret:               cfg.JWTSecret,
+		KYCMatchThreshold:       int(cfg.KYCMatchThreshold),
+		WebhookSecretSet:        cfg.VerificationWebhookSecret != "",
+		PaymentWebhookSecretSet: cfg.PaymentWebhookSecret != "",
 	})
 	if err != nil {
 		return err

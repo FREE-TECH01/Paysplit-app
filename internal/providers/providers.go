@@ -23,6 +23,7 @@ type Options struct {
 	// callbacks. An empty secret leaves the callback endpoint unregistered, so
 	// it can never accept an unsigned event.
 	VerificationWebhookSecret string
+	PaymentWebhookSecret      string
 }
 
 // New selects the named adapters. Real sandbox adapters are added as their
@@ -32,7 +33,7 @@ func New(options Options) (Adapters, error) {
 	if err != nil {
 		return Adapters{}, err
 	}
-	payment, err := newPayment(options.Payment)
+	payment, err := newPayment(options.Payment, options.PaymentWebhookSecret)
 	if err != nil {
 		return Adapters{}, err
 	}
@@ -54,10 +55,14 @@ func newVerification(name, webhookSecret string) (provider.VerificationProvider,
 	}
 }
 
-func newPayment(name string) (provider.PaymentProvider, error) {
+func newPayment(name, webhookSecret string) (provider.PaymentProvider, error) {
 	switch name {
 	case "fake":
-		return fake.NewPayment(), nil
+		payment := fake.NewPayment()
+		if webhookSecret != "" {
+			payment.SetWebhookSecret(webhookSecret)
+		}
+		return payment, nil
 	case "paystack":
 		return nil, fmt.Errorf("providers: payment adapter %q is not implemented yet", name)
 	default:

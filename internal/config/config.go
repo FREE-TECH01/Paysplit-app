@@ -69,6 +69,7 @@ type Config struct {
 	PaymentProvider           string
 	AllowFakeProviders        bool
 	VerificationWebhookSecret string
+	PaymentWebhookSecret      string
 	KYCMatchThreshold         int32
 
 	ShutdownTimeout  time.Duration
@@ -126,6 +127,7 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.VerificationWebhookSecret = strings.TrimSpace(getenv("VERIFICATION_WEBHOOK_SECRET"))
+	cfg.PaymentWebhookSecret = strings.TrimSpace(getenv("PAYMENT_WEBHOOK_SECRET"))
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -162,6 +164,9 @@ func (c Config) validate() error {
 	}
 	if c.KYCMatchThreshold < 1 || c.KYCMatchThreshold > 100 {
 		return fmt.Errorf("config: KYC_MATCH_THRESHOLD must be between 1 and 100; got %d", c.KYCMatchThreshold)
+	}
+	if c.PaymentProvider == "paystack" && c.PaymentWebhookSecret == "" {
+		return fmt.Errorf("config: PAYMENT_WEBHOOK_SECRET is required for the paystack payment provider")
 	}
 	if c.VerificationProvider == "dojah" && c.VerificationWebhookSecret == "" {
 		return fmt.Errorf("config: VERIFICATION_WEBHOOK_SECRET is required for the dojah verification provider")

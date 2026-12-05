@@ -2,6 +2,10 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +26,8 @@ type salaryServer struct {
 	logs         *safeBuffer
 }
 
+const paymentWebhookSecret = "paystack-shared-secret"
+
 func newSalaryServer(t *testing.T) *salaryServer {
 	t.Helper()
 	pool, _ := testutil.Postgres(t)
@@ -29,16 +35,18 @@ func newSalaryServer(t *testing.T) *salaryServer {
 	logs := &safeBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	payment := fake.NewPayment()
+	payment.SetWebhookSecret(paymentWebhookSecret)
 	verification := fake.NewVerification()
 
 	handler, err := httpapi.New(httpapi.Dependencies{
-		Logger:               logger,
-		Database:             pool,
-		Pool:                 pool,
-		ReadinessTimeout:     time.Second,
-		VerificationProvider: verification,
-		PaymentProvider:      payment,
-		JWTSecret:            secret,
+		Logger:                  logger,
+		Database:                pool,
+		Pool:                    pool,
+		ReadinessTimeout:        time.Second,
+		VerificationProvider:    verification,
+		PaymentProvider:         payment,
+		JWTSecret:               secret,
+		PaymentWebhookSecretSet: true,
 	})
 	if err != nil {
 		t.Fatalf("httpapi.New() error = %v", err)
@@ -297,5 +305,156 @@ func TestKYCApprovalProvisionsSalaryAccount(t *testing.T) {
 	}
 	if accountNumber == "" {
 		t.Error("active Salary Account has an empty account number")
+	}
+}
+
+// postWebhook posts to a provider callback signed with the fake signature header.
+func (s *salaryServer) postWebhook(t *testing.T, path, body, signature string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, s.url+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new webhook request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if signature != "" {
+		req.Header.Set(fake.WebhookSignatureHeader, signature)
+	}
+	response, err := s.http.Do(req)
+	if err != nil {
+		t.Fatalf("post %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read %s body: %v", path, err)
+	}
+	return response.StatusCode, responseBody
+}
+
+func TestPaystackWebhookCreditsSalaryAndRejectsBadSignature(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+	if status, body := s.post(t, "/kyc/start",
+		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
+		t.Fatalf("kyc status = %d; body = %s", status, body)
+	}
+
+	body := fmt.Sprintf(
+		`{"EventID":"evt-1","Type":"charge.success","Reference":"ps-chk-1","AmountMinor":25000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
+		accountNumber(t, s, "ada@example.com"))
+
+	status, resp := s.postWebhook(t, "/webhooks/paystack", body, "")
+	if status != http.StatusUnauthorized {
+		t.Errorf("unsigned status = %d, want 401; body = %s", status, resp)
+	}
+
+	status, resp = s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	if status/100 != 2 {
+		t.Fatalf("signed status = %d, want 2xx; body = %s", status, resp)
+	}
+
+	balance, err := ledger.NewStore(s.pool).Balance(t.Context(), salaryAccountKey(t, s, "ada@example.com"))
+	if err != nil {
+		t.Fatalf("Balance() error = %v", err)
+	}
+	// 250,000 naira is 25,000,000 kobo.
+	if balance != 25_000_000 {
+		t.Errorf("balance = %d, want 25000000", balance)
+	}
+
+	// A replayed delivery is acknowledged without crediting twice.
+	status, resp = s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	if status/100 != 2 {
+		t.Errorf("replay status = %d, want 2xx; body = %s", status, resp)
+	}
+	var payments int
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM salary_payments`).Scan(&payments); err != nil {
+		t.Fatalf("count payments: %v", err)
+	}
+	if payments != 1 {
+		t.Errorf("salary payments = %d, want 1", payments)
+	}
+}
+
+func TestPaystackWebhookIgnoresOtherEventTypes(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+	if status, body := s.post(t, "/kyc/start",
+		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
+		t.Fatalf("kyc status = %d; body = %s", status, body)
+	}
+
+	body := `{"EventID":"evt-2","Type":"transfer.success","Reference":"ps-tr-1","AmountMinor":500000,"Currency":"NGN"}`
+	status, resp := s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	if status/100 != 2 {
+		t.Fatalf("status = %d, want 2xx; body = %s", status, resp)
+	}
+	var payments int
+	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM salary_payments`).Scan(&payments); err != nil {
+		t.Fatalf("count payments: %v", err)
+	}
+	if payments != 0 {
+		t.Errorf("salary payments = %d, want 0 for a non-credit event", payments)
+	}
+}
+
+// accountNumber reads the account number issued to a user, which is the
+// destination a provider credit would carry.
+func accountNumber(t *testing.T, s *salaryServer, email string) string {
+	t.Helper()
+	var number string
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT sa.account_number FROM salary_accounts sa JOIN users u ON u.id = sa.user_id WHERE u.email = $1`,
+		email).Scan(&number); err != nil {
+		t.Fatalf("read account number: %v", err)
+	}
+	if number == "" {
+		t.Fatal("user has no salary account number")
+	}
+	return number
+}
+
+func salaryAccountKey(t *testing.T, s *salaryServer, email string) string {
+	t.Helper()
+	var userID string
+	if err := s.pool.QueryRow(t.Context(), `SELECT id FROM users WHERE email = $1`, email).Scan(&userID); err != nil {
+		t.Fatalf("find user: %v", err)
+	}
+	return "SALARY_ACCOUNT:" + userID
+}
+
+func TestSalaryAccountBalanceComesFromTheLedger(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+	if status, body := s.post(t, "/kyc/start",
+		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
+		t.Fatalf("kyc status = %d; body = %s", status, body)
+	}
+
+	// A brand-new account reports a zero balance.
+	status, body := s.get(t, "/salary-account/balance", access)
+	if status != http.StatusOK {
+		t.Fatalf("balance status = %d, want 200; body = %s", status, body)
+	}
+	if !strings.Contains(string(body), `"amount_minor":0`) || !strings.Contains(string(body), `"currency":"NGN"`) {
+		t.Fatalf("balance = %s, want zero NGN", body)
+	}
+
+	// A salary credit is visible in the balance because it is derived from
+	// postings, not a mutable column.
+	event := fmt.Sprintf(
+		`{"EventID":"evt-balance","Type":"charge.success","Reference":"ps-chk-balance","AmountMinor":50000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-05-02T09:00:00Z"}`,
+		accountNumber(t, s, "ada@example.com"))
+	if status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+		t.Fatalf("webhook status = %d; body = %s", status, resp)
+	}
+
+	status, body = s.get(t, "/salary-account/balance", access)
+	if status != http.StatusOK {
+		t.Fatalf("balance status = %d, want 200; body = %s", status, body)
+	}
+	if !strings.Contains(string(body), `"amount_minor":50000000`) {
+		t.Errorf("balance = %s, want 50000000 derived from the ledger", body)
 	}
 }

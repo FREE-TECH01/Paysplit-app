@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -118,7 +119,7 @@ func (a *api) handleSalaryAccountBalance(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
 		return
 	}
-	balance, err := a.salary.Balance(r.Context(), authCtx.user.ID)
+	account, err := a.salary.Get(r.Context(), authCtx.user.ID)
 	if err != nil {
 		if errors.Is(err, salary.ErrNotFound) {
 			WriteError(w, r, a.logger, NotFound("No Salary Account has been provisioned yet."))
@@ -127,10 +128,19 @@ func (a *api) handleSalaryAccountBalance(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
+
+	// The balance is derived by summing postings (ADR 0006); there is no mutable
+	// balance column to read.
+	balance, err := a.ledger.Balance(r.Context(), "SALARY_ACCOUNT:"+authCtx.user.ID)
+	if err != nil {
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"balance": map[string]any{
-			"amount_minor": balance.AmountMinor,
-			"currency":     balance.Currency,
+			"account_number": account.AccountNumber,
+			"amount_minor":   balance,
+			"currency":       salary.Currency,
 		},
 	})
 }
@@ -148,4 +158,49 @@ func (a *api) ensureSalaryAccount(ctx context.Context, user *auth.User) {
 		a.logger.Warn("salary account provisioning failed after approval",
 			"error_type", fmt.Sprintf("%T", err))
 	}
+}
+
+// paystackWebhookRoutes mounts the payment callback only when a secret is
+// configured, so an unsigned event can never drive a Salary Payment.
+func (a *api) paystackWebhookRoutes(router chi.Router) {
+	if a.payment != nil && a.paymentWebhookSecretSet {
+		router.Post("/webhooks/paystack", a.handlePaystackWebhook)
+	}
+}
+
+// paymentEventChargeSuccess is the provider event that credits a Salary Account.
+const paymentEventChargeSuccess = "charge.success"
+
+func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		WriteError(w, r, a.logger, Validation("The webhook body is invalid."))
+		return
+	}
+	event, err := a.payment.ParseWebhook(r.Context(), r.Header, body)
+	if err != nil {
+		if errors.Is(err, provider.ErrInvalidWebhookSignature) {
+			WriteError(w, r, a.logger, Unauthorized("The webhook signature is invalid."))
+			return
+		}
+		WriteError(w, r, a.logger, Validation("The webhook body is invalid."))
+		return
+	}
+	if event.Type != paymentEventChargeSuccess {
+		// Every other event is acknowledged without side effects (spec §12).
+		WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+		return
+	}
+	credit, err := a.salary.CreditForEvent(r.Context(), event)
+	if err != nil {
+		switch {
+		case errors.Is(err, salary.ErrDuplicateCredit), errors.Is(err, salary.ErrUnknownDestination):
+			// A replay or an unattributed credit is acknowledged, not retried.
+			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			return
+		}
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": credit.ID})
 }
