@@ -77,13 +77,17 @@ func (a *api) handleKYCStart(w http.ResponseWriter, r *http.Request) {
 		case kyc.IsPending(err):
 			WriteError(w, r, a.logger, Conflict("This verification is awaiting a decision."))
 		case errors.Is(err, provider.ErrProviderUnavailable):
-			WriteError(w, r, a.logger, ProviderUnavailable())
+			WriteError(w, r, a.logger, ProviderUnavailable("verification"))
 		default:
 			WriteError(w, r, a.logger, Internal(err))
 		}
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state)})
+
+	// Approval unlocks the Salary Account, so provision it as soon as the user is
+	// eligible rather than waiting for a request that needs it.
+	a.ensureSalaryAccount(r.Context(), authCtx.user)
 }
 
 func (a *api) handleKYCStatus(w http.ResponseWriter, r *http.Request) {

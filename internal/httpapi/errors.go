@@ -93,11 +93,15 @@ func ServiceUnavailable(message string, checks map[string]any) *APIError {
 	return newAPIError(http.StatusServiceUnavailable, CodeServiceUnavailable, message, checks)
 }
 
-// ProviderUnavailable reports a provider timeout or 5xx. The action can be
+// ProviderUnavailable reports a provider timeout or 5xx. Service names the
+// provider class, for example "verification" or "payment". The action can be
 // retried later once the provider recovers.
-func ProviderUnavailable() *APIError {
+func ProviderUnavailable(service string) *APIError {
+	if service == "" {
+		service = "external"
+	}
 	return newAPIError(http.StatusServiceUnavailable, CodeProviderUnavailable,
-		"The verification provider is unavailable. Please try again later.",
+		fmt.Sprintf("The %s provider is unavailable. Please try again later.", service),
 		map[string]any{"provider": "unavailable"})
 }
 

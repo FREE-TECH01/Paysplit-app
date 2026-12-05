@@ -1,10 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
@@ -13,6 +17,7 @@ import (
 func (a *api) salaryRoutes(router chi.Router) {
 	router.Route("/salary-account", func(r chi.Router) {
 		r.Use(a.authenticate)
+		r.Use(a.limitAuth)
 		// Money-moving surfaces require an approved Verification Status.
 		r.Use(a.requireVerified)
 		r.Get("/", a.handleSalaryAccount)
@@ -39,13 +44,16 @@ func (a *api) handleSalaryAccount(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
 		return
 	}
-	account, err := a.salary.Get(r.Context(), authCtx.user.ID)
+	// A verified user is provisioned automatically: the account exists without
+	// the client having to know about the provision endpoint.
+	account, err := a.salary.Provision(r.Context(), a.payment, authCtx.user.ID, authCtx.user.Email)
 	if err != nil {
-		if errors.Is(err, salary.ErrNotFound) {
-			WriteError(w, r, a.logger, NotFound("No Salary Account has been provisioned yet."))
-			return
+		switch {
+		case errors.Is(err, provider.ErrProviderUnavailable):
+			WriteError(w, r, a.logger, ProviderUnavailable("payment"))
+		default:
+			WriteError(w, r, a.logger, Internal(err))
 		}
-		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"salary_account": salaryAccountPayload(account)})
@@ -66,7 +74,7 @@ func (a *api) handleSalaryAccountProvision(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, salary.ErrActive):
 			WriteError(w, r, a.logger, Conflict("This Salary Account is already active."))
 		case errors.Is(err, provider.ErrProviderUnavailable):
-			WriteError(w, r, a.logger, ProviderUnavailable())
+			WriteError(w, r, a.logger, ProviderUnavailable("payment"))
 		default:
 			WriteError(w, r, a.logger, Internal(err))
 		}
@@ -125,4 +133,19 @@ func (a *api) handleSalaryAccountBalance(w http.ResponseWriter, r *http.Request)
 			"currency":     balance.Currency,
 		},
 	})
+}
+
+// ensureSalaryAccount provisions the user's Salary Account once KYC has approved
+// them. Provisioning failure must not fail the request that unlocked it: the
+// account stays failed or pending and the user can retry it.
+func (a *api) ensureSalaryAccount(ctx context.Context, user *auth.User) {
+	if a.salary == nil || a.payment == nil || user == nil {
+		return
+	}
+	if _, err := a.salary.Provision(ctx, a.payment, user.ID, user.Email); err != nil {
+		// Never fail the request that unlocked the account over provisioning;
+		// the user can retry it from the provision endpoint.
+		a.logger.Warn("salary account provisioning failed after approval",
+			"error_type", fmt.Sprintf("%T", err))
+	}
 }

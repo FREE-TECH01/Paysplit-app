@@ -71,8 +71,13 @@ func New(deps Dependencies) (http.Handler, error) {
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
 	api.webhookSecretSet = deps.WebhookSecretSet
-	if deps.Pool != nil && deps.VerificationProvider == nil {
-		return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
+	if deps.Pool != nil {
+		if deps.VerificationProvider == nil {
+			return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
+		}
+		if deps.PaymentProvider == nil {
+			return nil, fmt.Errorf("httpapi: PaymentProvider is required when Pool is set")
+		}
 	}
 
 	router := chi.NewRouter()

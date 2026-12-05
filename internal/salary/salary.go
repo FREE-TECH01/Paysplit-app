@@ -4,10 +4,13 @@ package salary
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
@@ -47,6 +50,12 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
+// executor is the query surface shared by the pool and a dedicated connection.
+type executor interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // NewStore builds a Store over the given pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
@@ -54,40 +63,66 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 // Provision returns the user's Salary Account, provisioning it through the
 // payment provider when the user does not have one yet. An account that already
-// exists is reused; a failed account is provisioned again.
+// exists is reused whatever its status: a failed account is only re-provisioned
+// through Retry, so a read never issues a second account.
 func (s *Store) Provision(ctx context.Context, payment provider.PaymentProvider, userID, email string) (*Account, error) {
-	if payment == nil {
-		return nil, fmt.Errorf("salary: a PaymentProvider is required")
-	}
-
-	existing, err := s.Get(ctx, userID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return nil, err
-	}
-	if existing != nil && existing.Status != string(provider.SalaryAccountFailed) {
-		return existing, nil
-	}
-	return s.provision(ctx, payment, userID, email)
+	return s.provision(ctx, payment, userID, email, false)
 }
 
 // Retry provisions a Salary Account that failed, and refuses an account that is
 // already active.
 func (s *Store) Retry(ctx context.Context, payment provider.PaymentProvider, userID, email string) (*Account, error) {
-	existing, err := s.Get(ctx, userID)
+	return s.provision(ctx, payment, userID, email, true)
+}
+
+// provision issues or reuses the user's Salary Account while holding a per-user
+// advisory lock, so two concurrent requests cannot each provision a provider
+// account and leave one of them orphaned. The provider call runs outside any
+// transaction so a slow provider never holds a pool connection for longer than
+// the lock requires.
+func (s *Store) provision(ctx context.Context, payment provider.PaymentProvider, userID, email string, refuseActive bool) (*Account, error) {
+	if payment == nil {
+		return nil, fmt.Errorf("salary: a PaymentProvider is required")
+	}
+
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("salary: acquire connection: %w", err)
+	}
+	defer conn.Release()
+
+	key, err := advisoryKey(userID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, key); err != nil {
+		return nil, fmt.Errorf("salary: lock salary account: %w", err)
+	}
+	defer func() {
+		if _, unlockErr := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, key); unlockErr != nil {
+			return
+		}
+	}()
+
+	existing, err := get(ctx, conn, userID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	if existing != nil && existing.Status == string(provider.SalaryAccountActive) {
-		return nil, fmt.Errorf("%w", ErrActive)
+	if existing != nil {
+		if !refuseActive {
+			return existing, nil
+		}
+		switch existing.Status {
+		case string(provider.SalaryAccountActive), string(provider.SalaryAccountDisabled):
+			return nil, fmt.Errorf("%w", ErrActive)
+		case string(provider.SalaryAccountFailed):
+			// Retry re-provisions only what failed; fall through.
+		default:
+			return existing, nil
+		}
 	}
-	return s.provision(ctx, payment, userID, email)
-}
 
-// provision records a pending attempt, calls the provider, and moves the account
-// to active on success or failed on provider failure. The provider call runs
-// outside any transaction so a slow provider never holds a pool connection.
-func (s *Store) provision(ctx context.Context, payment provider.PaymentProvider, userID, email string) (*Account, error) {
-	if err := s.markPending(ctx, userID); err != nil {
+	if err := markPending(ctx, conn, userID); err != nil {
 		return nil, err
 	}
 
@@ -98,32 +133,72 @@ func (s *Store) provision(ctx context.Context, payment provider.PaymentProvider,
 		PreferredBank: PreferredBank,
 	})
 	if err != nil {
-		reason := err.Error()
-		if errors.Is(err, provider.ErrProviderUnavailable) {
-			reason = "provider unavailable"
-		}
-		if markErr := s.markFailed(ctx, userID, reason); markErr != nil {
+		// The reason stored for the user is a fixed string; transport error text
+		// is internal and never persisted or returned to the client.
+		if markErr := markFailed(ctx, conn, userID, failureReason(err)); markErr != nil {
 			return nil, markErr
 		}
 		return nil, fmt.Errorf("salary: provision salary account: %w", err)
 	}
+	if !isProviderStatus(issued.Status) {
+		if markErr := markFailed(ctx, conn, userID, "provisioning failed"); markErr != nil {
+			return nil, markErr
+		}
+		return nil, fmt.Errorf("salary: provider returned an unknown status %q", issued.Status)
+	}
 
-	if _, err := s.pool.Exec(ctx,
+	if _, err := conn.Exec(ctx,
 		`UPDATE salary_accounts SET
 		   provider_reference = $2, account_number = $3, account_name = $4, bank_name = $5,
 		   status = $6, failure_reason = '', updated_at = now()
 		 WHERE user_id = $1`,
 		userID, issued.ProviderReference, issued.AccountNumber, issued.AccountName, issued.BankName,
 		string(issued.Status)); err != nil {
+		if markErr := markFailed(context.WithoutCancel(ctx), conn, userID, "provisioning failed"); markErr != nil {
+			return nil, markErr
+		}
 		return nil, fmt.Errorf("salary: record salary account: %w", err)
 	}
-	return s.Get(ctx, userID)
+	return get(ctx, conn, userID)
+}
+
+// failureReason maps a provider error to the fixed reason a user may see.
+func failureReason(err error) string {
+	if errors.Is(err, provider.ErrProviderUnavailable) {
+		return "provider unavailable"
+	}
+	return "provisioning failed"
+}
+
+// isProviderStatus reports whether status is one the schema can store. An
+// adapter mapping bug must not reach the CHECK constraint as a 500 that leaves
+// the row stuck pending.
+func isProviderStatus(status provider.SalaryAccountStatus) bool {
+	switch status {
+	case provider.SalaryAccountPending, provider.SalaryAccountActive,
+		provider.SalaryAccountFailed, provider.SalaryAccountDisabled:
+		return true
+	}
+	return false
+}
+
+// advisoryKey derives a stable lock key from the user id.
+func advisoryKey(userID string) (int64, error) {
+	sum := sha256.Sum256([]byte("salary-account:" + userID))
+	key := int64(binary.BigEndian.Uint64(sum[:8]))
+	if key < 0 {
+		key = -key
+	}
+	if key == 0 {
+		key = 1
+	}
+	return key, nil
 }
 
 // markPending records that provisioning has started, so a user always has a row
 // whose status describes what is in flight.
-func (s *Store) markPending(ctx context.Context, userID string) error {
-	_, err := s.pool.Exec(ctx,
+func markPending(ctx context.Context, q executor, userID string) error {
+	_, err := q.Exec(ctx,
 		`INSERT INTO salary_accounts (user_id, status, failure_reason)
 		 VALUES ($1, $2, '')
 		 ON CONFLICT (user_id) DO UPDATE SET
@@ -137,11 +212,11 @@ func (s *Store) markPending(ctx context.Context, userID string) error {
 
 // markFailed records a failed provisioning attempt with the reason the user will
 // see on retry.
-func (s *Store) markFailed(ctx context.Context, userID, reason string) error {
+func markFailed(ctx context.Context, q executor, userID, reason string) error {
 	if reason == "" {
 		reason = "provisioning failed"
 	}
-	_, err := s.pool.Exec(ctx,
+	_, err := q.Exec(ctx,
 		`INSERT INTO salary_accounts (user_id, status, failure_reason)
 		 VALUES ($1, $2, $3)
 		 ON CONFLICT (user_id) DO UPDATE SET
@@ -155,8 +230,13 @@ func (s *Store) markFailed(ctx context.Context, userID, reason string) error {
 
 // Get returns the user's Salary Account.
 func (s *Store) Get(ctx context.Context, userID string) (*Account, error) {
+	return get(ctx, s.pool, userID)
+}
+
+// get reads a Salary Account through any query surface.
+func get(ctx context.Context, q executor, userID string) (*Account, error) {
 	account := &Account{UserID: userID}
-	err := s.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT coalesce(provider_reference, ''), account_number, account_name, bank_name, status, failure_reason, expected_salary_day
 		 FROM salary_accounts WHERE user_id = $1`, userID).
 		Scan(&account.ProviderReference, &account.AccountNumber, &account.AccountName,

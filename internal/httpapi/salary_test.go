@@ -17,7 +17,9 @@ import (
 
 type salaryServer struct {
 	*authServer
-	payment *fake.Payment
+	payment      *fake.Payment
+	verification *fake.Verification
+	logs         *safeBuffer
 }
 
 func newSalaryServer(t *testing.T) *salaryServer {
@@ -27,13 +29,14 @@ func newSalaryServer(t *testing.T) *salaryServer {
 	logs := &safeBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	payment := fake.NewPayment()
+	verification := fake.NewVerification()
 
 	handler, err := httpapi.New(httpapi.Dependencies{
 		Logger:               logger,
 		Database:             pool,
 		Pool:                 pool,
 		ReadinessTimeout:     time.Second,
-		VerificationProvider: fake.NewVerification(),
+		VerificationProvider: verification,
 		PaymentProvider:      payment,
 		JWTSecret:            secret,
 	})
@@ -44,8 +47,10 @@ func newSalaryServer(t *testing.T) *salaryServer {
 	t.Cleanup(server.Close)
 
 	return &salaryServer{
-		authServer: &authServer{url: server.URL, http: server.Client(), pool: pool, secret: secret},
-		payment:    payment,
+		authServer:   &authServer{url: server.URL, http: server.Client(), pool: pool, secret: secret},
+		payment:      payment,
+		verification: verification,
+		logs:         logs,
 	}
 }
 
@@ -217,5 +222,80 @@ func TestSalaryAccountProvisionRetriesFailedAccount(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"status":"active"`) {
 		t.Errorf("body = %s, want active after retry", body)
+	}
+}
+
+func TestVerifiedUserIsProvisionedWithoutAsking(t *testing.T) {
+	s := newSalaryServer(t)
+
+	// Registration and email verification alone must not provision.
+	access := s.registeredUser(t, "ada@example.com")
+	if status, _ := s.get(t, "/salary-account", access); status != http.StatusForbidden {
+		t.Errorf("unverified GET status = %d, want 403", status)
+	}
+
+	// Approving KYC provisions the Salary Account without a POST.
+	access = s.verifiedKYCAccess(t, "grace@example.com")
+	status, body := s.get(t, "/salary-account", access)
+	if status != http.StatusOK {
+		t.Fatalf("get status = %d, want 200; body = %s", status, body)
+	}
+	if !strings.Contains(string(body), `"status":"active"`) {
+		t.Errorf("body = %s, want an active account provisioned automatically", body)
+	}
+
+	// The account number is never written to the logs.
+	if strings.Contains(s.logs.String(), mustAccountNumber(t, s, "grace@example.com")) {
+		t.Error("logs leak the salary account number")
+	}
+}
+
+func mustAccountNumber(t *testing.T, s *salaryServer, email string) string {
+	t.Helper()
+	var number string
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT account_number FROM salary_accounts sa JOIN users u ON u.id = sa.user_id WHERE u.email = $1`,
+		email).Scan(&number); err != nil {
+		t.Fatalf("read account number: %v", err)
+	}
+	return number
+}
+
+func TestSalaryAccountGateCoversExpectedDate(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+	status, body := s.patch(t, "/salary-account/expected-date", `{"day":5}`, access)
+	if status != http.StatusForbidden {
+		t.Errorf("status = %d, want 403; body = %s", status, body)
+	}
+	if !strings.Contains(string(body), "kyc_required") {
+		t.Errorf("body = %s, want kyc_required", body)
+	}
+}
+
+func TestKYCApprovalProvisionsSalaryAccount(t *testing.T) {
+	s := newSalaryServer(t)
+	registerHelper(t, s.authServer, "ada@example.com")
+	verifyHelper(t, s.authServer, "ada@example.com")
+	access, _ := loginHelper(t, s.authServer, "ada@example.com")
+
+	// The fake provider approves on the first attempt, which unlocks the account.
+	status, body := s.post(t, "/kyc/start",
+		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access)
+	if status != http.StatusOK {
+		t.Fatalf("kyc status = %d, want 200; body = %s", status, body)
+	}
+
+	// The Salary Account exists without the user ever requesting one.
+	var accountNumber string
+	err := s.pool.QueryRow(t.Context(), `
+		SELECT sa.account_number FROM salary_accounts sa
+		JOIN users u ON u.id = sa.user_id
+		WHERE u.email = 'ada@example.com' AND sa.status = 'active'`).Scan(&accountNumber)
+	if err != nil {
+		t.Fatalf("no active Salary Account after KYC approval: %v", err)
+	}
+	if accountNumber == "" {
+		t.Error("active Salary Account has an empty account number")
 	}
 }
