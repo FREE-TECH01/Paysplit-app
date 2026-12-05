@@ -191,16 +191,16 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
 		return
 	}
-	credit, err := a.salary.CreditForEvent(r.Context(), event)
+	receipt, err := a.salary.SalaryReceiptForEvent(r.Context(), event)
 	if err != nil {
 		switch {
-		case errors.Is(err, salary.ErrDuplicateCredit), errors.Is(err, salary.ErrUnknownDestination):
-			// A replay or an unattributed credit is acknowledged, not retried.
+		case errors.Is(err, salary.ErrDuplicateReceipt), errors.Is(err, salary.ErrUnknownDestination):
+			// A replay or an unattributed payment is acknowledged, not retried.
 			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
 			return
 		}
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": credit.ID})
+	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": receipt.ID})
 }

@@ -385,7 +385,11 @@ func TestPaystackWebhookIgnoresOtherEventTypes(t *testing.T) {
 		t.Fatalf("kyc status = %d; body = %s", status, body)
 	}
 
-	body := `{"EventID":"evt-2","Type":"transfer.success","Reference":"ps-tr-1","AmountMinor":500000,"Currency":"NGN"}`
+	// The event carries a real destination and amount, so if the event-type guard
+	// were removed this would credit the salary rather than fail to.
+	body := fmt.Sprintf(
+		`{"EventID":"evt-2","Type":"transfer.success","Reference":"ps-tr-1","AmountMinor":50000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
+		accountNumber(t, s, "ada@example.com"))
 	status, resp := s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
 	if status/100 != 2 {
 		t.Fatalf("status = %d, want 2xx; body = %s", status, resp)
@@ -395,7 +399,18 @@ func TestPaystackWebhookIgnoresOtherEventTypes(t *testing.T) {
 		t.Fatalf("count payments: %v", err)
 	}
 	if payments != 0 {
-		t.Errorf("salary payments = %d, want 0 for a non-credit event", payments)
+		t.Errorf("salary payments = %d, want 0 for an event type that is not a salary receipt", payments)
+	}
+	var userID string
+	if err := s.pool.QueryRow(t.Context(), `SELECT id FROM users WHERE email = 'ada@example.com'`).Scan(&userID); err != nil {
+		t.Fatalf("find user: %v", err)
+	}
+	balance, err := ledger.NewStore(s.pool).Balance(t.Context(), "SALARY_ACCOUNT:"+userID)
+	if err != nil {
+		t.Fatalf("ledger Balance() error = %v", err)
+	}
+	if balance != 0 {
+		t.Errorf("balance = %d, want 0 for an event type that is not a salary receipt", balance)
 	}
 }
 

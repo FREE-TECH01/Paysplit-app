@@ -21,10 +21,11 @@ const Currency = "NGN"
 
 // Sentinel errors.
 var (
-	// ErrDuplicateCredit reports a credit already recorded for this provider
+	// ErrDuplicateReceipt reports a credit already recorded for this provider
 	// reference or event. The Salary Payment is the idempotency unit (ADR 0003).
-	ErrDuplicateCredit = errors.New("salary: credit already recorded")
-	// ErrUnknownDestination reports a credit that cannot be attributed to a User.
+	ErrDuplicateReceipt = errors.New("salary: receipt already recorded")
+	// ErrUnknownDestination reports a provider payment that cannot be attributed
+	// to a User's Salary Account.
 	ErrUnknownDestination = errors.New("salary: credit destination does not match a salary account")
 )
 
@@ -43,22 +44,22 @@ type SalaryPayment struct {
 	OccurredAt        time.Time
 }
 
-// CreditForEvent attributes a provider credit to the user whose Salary Account
-// received it and records it. It deduplicates on both the provider event ID and
-// the provider reference, so a redelivery never credits twice.
-func (s *Store) CreditForEvent(ctx context.Context, event provider.PaymentEvent) (*SalaryPayment, error) {
+// SalaryReceiptForEvent attributes a provider payment to the user whose Salary
+// Account received it and records it. It deduplicates on both the provider event
+// and the provider reference, so a redelivery never records twice.
+func (s *Store) SalaryReceiptForEvent(ctx context.Context, event provider.PaymentEvent) (*SalaryPayment, error) {
 	account, err := s.byAccountNumber(ctx, event.Destination)
 	if err != nil {
 		return nil, err
 	}
-	return s.RecordSalaryCredit(ctx, account, event)
+	return s.RecordSalaryReceipt(ctx, account, event)
 }
 
-// RecordSalaryCredit credits a salary into the user's Salary Account: it writes
-// one Salary Payment keyed by provider and provider reference, claims the
-// provider event, and posts the salary-receipt Journal Entry, all in one
-// transaction. A redelivery is refused without crediting twice.
-func (s *Store) RecordSalaryCredit(ctx context.Context, account *Account, event provider.PaymentEvent) (*SalaryPayment, error) {
+// RecordSalaryReceipt records a salary receipt into the user's Salary Account:
+// it writes one Salary Payment keyed by provider and provider reference, claims
+// the provider event, and posts the salary-receipt Journal Entry, all in one
+// transaction. A redelivery is refused without recording twice.
+func (s *Store) RecordSalaryReceipt(ctx context.Context, account *Account, event provider.PaymentEvent) (*SalaryPayment, error) {
 	if account == nil {
 		return nil, fmt.Errorf("%w: a salary account is required", ErrValidation)
 	}
@@ -72,7 +73,7 @@ func (s *Store) RecordSalaryCredit(ctx context.Context, account *Account, event 
 		return nil, fmt.Errorf("%w: a provider reference is required", ErrValidation)
 	}
 	if event.AmountMinor <= 0 {
-		return nil, fmt.Errorf("%w: the credit amount must be positive", ErrValidation)
+		return nil, fmt.Errorf("%w: the payment amount must be positive", ErrValidation)
 	}
 
 	occurredAt := event.OccurredAt
@@ -83,52 +84,51 @@ func (s *Store) RecordSalaryCredit(ctx context.Context, account *Account, event 
 	if currency == "" {
 		currency = Currency
 	}
-	return s.recordCredit(ctx, account.UserID, event, occurredAt, currency)
+	return s.recordReceipt(ctx, account.UserID, event, occurredAt, currency)
 }
 
-// recordCredit writes the Salary Payment, claims the provider event, and posts
+// recordReceipt writes the Salary Payment, claims the provider event, and posts
 // the ledger entry in one transaction.
-func (s *Store) recordCredit(ctx context.Context, userID string, event provider.PaymentEvent, occurredAt time.Time, currency string) (*SalaryPayment, error) {
+func (s *Store) recordReceipt(ctx context.Context, userID string, event provider.PaymentEvent, occurredAt time.Time, currency string) (*SalaryPayment, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("salary: begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var existing string
-	err = tx.QueryRow(ctx,
-		`SELECT id FROM salary_payments WHERE provider = $1 AND provider_reference = $2`,
-		ProviderPayment, event.Reference).Scan(&existing)
-	if err == nil {
-		return nil, fmt.Errorf("%w", ErrDuplicateCredit)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("salary: read existing credit: %w", err)
-	}
-
 	paymentID, err := id.New("sp_")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx,
+	// The Salary Payment is the idempotency unit (ADR 0003), so the unique pair
+	// of provider and provider reference is claimed by the insert itself. A
+	// pre-read would let two concurrent deliveries of the same event both pass
+	// it, and the loser would surface a raw constraint violation instead of a
+	// duplicate the caller can acknowledge.
+	tag, err := tx.Exec(ctx,
 		`INSERT INTO salary_payments
-		 (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, currency, occurred_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 0, $6, $7, $8)`,
+		(id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, currency, occurred_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 0, $6, $7, $8)
+		ON CONFLICT (provider, provider_reference) DO NOTHING`,
 		paymentID, userID, ProviderPayment, event.Reference,
-		occurredAt.UTC().Format("2006-01"), event.AmountMinor, currency, occurredAt); err != nil {
+		occurredAt.UTC().Format("2006-01"), event.AmountMinor, currency, occurredAt)
+	if err != nil {
 		return nil, fmt.Errorf("salary: record salary payment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("%w: provider reference %q is already recorded", ErrDuplicateReceipt, event.Reference)
 	}
 
 	// Claiming the provider event is what makes a redelivery a no-op even when it
 	// arrives under a different provider reference.
-	tag, err := tx.Exec(ctx,
-		`INSERT INTO salary_payment_events (event_id, salary_payment_id) VALUES ($1, $2)
-		 ON CONFLICT (event_id) DO NOTHING`, event.EventID, paymentID)
+	tag, err = tx.Exec(ctx,
+		`INSERT INTO salary_payment_events (provider, event_id, salary_payment_id) VALUES ($1, $2, $3)
+		ON CONFLICT (provider, event_id) DO NOTHING`, ProviderPayment, event.EventID, paymentID)
 	if err != nil {
 		return nil, fmt.Errorf("salary: claim provider event: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, fmt.Errorf("%w", ErrDuplicateCredit)
+		return nil, fmt.Errorf("%w: provider event %q is already recorded", ErrDuplicateReceipt, event.EventID)
 	}
 
 	// The salary receipt debits PROVIDER_SETTLEMENT and credits the user's Salary
@@ -136,7 +136,7 @@ func (s *Store) recordCredit(ctx context.Context, userID string, event provider.
 	// reference so a replay cannot post twice.
 	entry := ledger.Entry{
 		Reference:   "salary-receipt:" + ProviderPayment + ":" + event.Reference,
-		Description: "salary credit",
+		Description: "salary receipt",
 		Postings: []ledger.Posting{
 			{Account: "PROVIDER_SETTLEMENT", Direction: ledger.Debit, AmountMinor: event.AmountMinor},
 			{Account: "SALARY_ACCOUNT:" + userID, Direction: ledger.Credit, AmountMinor: event.AmountMinor},
@@ -157,17 +157,35 @@ func (s *Store) byAccountNumber(ctx context.Context, accountNumber string) (*Acc
 	if accountNumber == "" {
 		return nil, fmt.Errorf("%w: the credit has no destination", ErrUnknownDestination)
 	}
-	var userID string
-	err := s.pool.QueryRow(ctx,
+	rows, err := s.pool.Query(ctx,
 		`SELECT user_id FROM salary_accounts WHERE account_number = $1 AND status = $2`,
-		accountNumber, string(provider.SalaryAccountActive)).Scan(&userID)
+		accountNumber, string(provider.SalaryAccountActive))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%w", ErrUnknownDestination)
-		}
 		return nil, fmt.Errorf("salary: find salary account: %w", err)
 	}
-	return s.Get(ctx, userID)
+	defer rows.Close()
+
+	var userID string
+	matches := 0
+	for rows.Next() {
+		if err := rows.Scan(&userID); err != nil {
+			return nil, fmt.Errorf("salary: find salary account: %w", err)
+		}
+		matches++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("salary: find salary account: %w", err)
+	}
+	switch matches {
+	case 0:
+		return nil, fmt.Errorf("%w: no active salary account holds this number", ErrUnknownDestination)
+	case 1:
+		return s.Get(ctx, userID)
+	default:
+		// Attributing to an arbitrary one would move money to the wrong User, so
+		// an ambiguous number is refused rather than guessed.
+		return nil, fmt.Errorf("%w: %d active salary accounts hold this number", ErrUnknownDestination, matches)
+	}
 }
 
 func (s *Store) getPayment(ctx context.Context, paymentID string) (*SalaryPayment, error) {

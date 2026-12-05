@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS salary_accounts_account_number_unique;

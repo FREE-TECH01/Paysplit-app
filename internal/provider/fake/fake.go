@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"sync"
 
@@ -223,7 +224,17 @@ func (f *Payment) ProvisionSalaryAccount(ctx context.Context, request provider.P
 	}
 	account := f.salaryAccount
 	account.ProviderReference = account.ProviderReference + "-" + request.UserID
+	account.AccountNumber = fakeAccountNumber(request.UserID)
 	return account, nil
+}
+
+// fakeAccountNumber derives a distinct ten-digit number per user. A real
+// provider issues one number per Salary Account; sharing one would make a
+// credit ambiguous about which user it belongs to.
+func fakeAccountNumber(userID string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(userID))
+	return fmt.Sprintf("%03d%07d", h.Sum32()%1000, h.Sum32()%10_000_000)
 }
 
 // ListBanks returns a stable bank list.
