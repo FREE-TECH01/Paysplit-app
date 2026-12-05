@@ -15,6 +15,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
+	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
 )
 
 // Pinger is the subset of the PostgreSQL pool the readiness endpoint needs.
@@ -65,8 +66,10 @@ func New(deps Dependencies) (http.Handler, error) {
 	if deps.Pool != nil {
 		api.store = auth.NewStore(deps.Pool)
 		api.kyc = kyc.NewStore(deps.Pool, deps.KYCMatchThreshold)
+		api.salary = salary.NewStore(deps.Pool)
 	}
 	api.verification = deps.VerificationProvider
+	api.payment = deps.PaymentProvider
 	api.webhookSecretSet = deps.WebhookSecretSet
 	if deps.Pool != nil && deps.VerificationProvider == nil {
 		return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
@@ -94,6 +97,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.kyc != nil {
 		api.kycRoutes(router)
 	}
+	if api.salary != nil {
+		api.salaryRoutes(router)
+	}
 
 	return router, nil
 }
@@ -104,9 +110,11 @@ type api struct {
 	readinessTimeout time.Duration
 	store            *auth.Store
 	kyc              *kyc.Store
+	salary           *salary.Store
 	jwtSecret        string
 	limiter          *rateLimiter
 	verification     provider.VerificationProvider
+	payment          provider.PaymentProvider
 	webhookSecretSet bool
 }
 

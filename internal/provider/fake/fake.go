@@ -118,6 +118,7 @@ type Payment struct {
 	initiateCalls   int
 	resolveCalls    int
 	lookupCalls     int
+	provisionCalls  int
 }
 
 // NewPayment returns a Payment fake with deterministic active accounts, a small
@@ -205,10 +206,18 @@ func (f *Payment) ResolveAccountCalls() int {
 	return f.resolveCalls
 }
 
+// ProvisionCalls reports how many ProvisionSalaryAccount calls have been made.
+func (f *Payment) ProvisionCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.provisionCalls
+}
+
 // ProvisionSalaryAccount returns the configured account.
 func (f *Payment) ProvisionSalaryAccount(ctx context.Context, request provider.ProvisionRequest) (provider.SalaryAccount, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.provisionCalls++
 	if f.provisionErr != nil {
 		return provider.SalaryAccount{}, f.provisionErr
 	}

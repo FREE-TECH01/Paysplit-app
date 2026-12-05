@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -112,6 +114,22 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(dst); err != nil {
+		WriteError(w, r, nil, Validation("The request body is invalid."))
+		return false
+	}
+	return true
+}
+
+// decodeOptionalBody accepts a request with no body, and rejects one that
+// carries an unrecognized payload rather than ignoring it silently.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&struct{}{}); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
 		WriteError(w, r, nil, Validation("The request body is invalid."))
 		return false
 	}
