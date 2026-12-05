@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
+	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -57,7 +58,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	}
 	if deps.Pool != nil {
 		api.store = auth.NewStore(deps.Pool)
+		api.kyc = kyc.NewStore(deps.Pool)
 	}
+	api.verification = deps.VerificationProvider
 
 	router := chi.NewRouter()
 	router.Use(RequestID)
@@ -78,6 +81,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.store != nil && api.jwtSecret != "" {
 		api.authRoutes(router)
 	}
+	if api.kyc != nil {
+		api.kycRoutes(router)
+	}
 
 	return router, nil
 }
@@ -87,8 +93,10 @@ type api struct {
 	database         Pinger
 	readinessTimeout time.Duration
 	store            *auth.Store
+	kyc              *kyc.Store
 	jwtSecret        string
 	limiter          *rateLimiter
+	verification     provider.VerificationProvider
 }
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {
