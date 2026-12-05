@@ -64,7 +64,7 @@ func TestTokenHashIsStableSha256Hex(t *testing.T) {
 
 func TestAccessTokenRoundTrip(t *testing.T) {
 	secret := "test-secret-that-is-long-enough-1234"
-	token, err := auth.MintAccessToken(secret, "usr_123", "ses_456", "user@example.com", 15*time.Minute)
+	token, err := auth.MintAccessToken(secret, "usr_123", "ses_456", 15*time.Minute)
 	if err != nil {
 		t.Fatalf("MintAccessToken() error = %v", err)
 	}
@@ -79,7 +79,7 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 
 func TestAccessTokenRejectsTamperingExpiryAndWrongSecret(t *testing.T) {
 	secret := "test-secret-that-is-long-enough-1234"
-	token, err := auth.MintAccessToken(secret, "usr_123", "ses_456", "", 15*time.Minute)
+	token, err := auth.MintAccessToken(secret, "usr_123", "ses_456", 15*time.Minute)
 	if err != nil {
 		t.Fatalf("MintAccessToken() error = %v", err)
 	}
@@ -91,7 +91,7 @@ func TestAccessTokenRejectsTamperingExpiryAndWrongSecret(t *testing.T) {
 		t.Error("ParseAccessToken(wrong secret) = nil, want an error")
 	}
 
-	expired, err := auth.MintAccessToken(secret, "usr_123", "ses_456", "", -time.Minute)
+	expired, err := auth.MintAccessToken(secret, "usr_123", "ses_456", -time.Minute)
 	if err != nil {
 		t.Fatalf("MintAccessToken() error = %v", err)
 	}

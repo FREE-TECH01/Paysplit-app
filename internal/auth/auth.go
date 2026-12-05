@@ -167,7 +167,7 @@ type AccessClaims struct {
 }
 
 // MintAccessToken issues a signed JWT for the user session.
-func MintAccessToken(secret, userID, sessionID, email string, ttl time.Duration) (string, error) {
+func MintAccessToken(secret, userID, sessionID string, ttl time.Duration) (string, error) {
 	now := time.Now()
 	claims := AccessClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -177,7 +177,6 @@ func MintAccessToken(secret, userID, sessionID, email string, ttl time.Duration)
 		},
 		SessionID: sessionID,
 	}
-	_ = email
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(secret))
 	if err != nil {

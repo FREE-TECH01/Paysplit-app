@@ -20,8 +20,8 @@ func (a *api) authRoutes(router chi.Router) {
 	router.Route("/auth", func(r chi.Router) {
 		r.Use(a.limitAuth)
 		r.Post("/register", a.handleRegister)
-		r.Post("/verify", a.handleVerify)
-		r.Post("/resend", a.handleResend)
+		r.Post("/verify-email", a.handleVerify)
+		r.Post("/resend-verification", a.handleResend)
 		r.Post("/login", a.handleLogin)
 		r.Post("/refresh", a.handleRefresh)
 		r.With(a.authenticate).Post("/logout", a.handleLogout)
@@ -209,7 +209,7 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Unauthorized("Invalid email or password."))
 		return
 	}
-	access, err := auth.MintAccessToken(a.jwtSecret, user.ID, session.ID, user.Email, auth.AccessTokenTTL)
+	access, err := auth.MintAccessToken(a.jwtSecret, user.ID, session.ID, auth.AccessTokenTTL)
 	if err != nil {
 		WriteError(w, r, a.logger, Internal(err))
 		return
@@ -246,7 +246,7 @@ func (a *api) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Unauthorized("The refresh token is invalid or has expired."))
 		return
 	}
-	access, err := auth.MintAccessToken(a.jwtSecret, user.ID, session.ID, user.Email, auth.AccessTokenTTL)
+	access, err := auth.MintAccessToken(a.jwtSecret, user.ID, session.ID, auth.AccessTokenTTL)
 	if err != nil {
 		WriteError(w, r, a.logger, Internal(err))
 		return

@@ -209,7 +209,7 @@ func (s *Store) VerifyEmail(ctx context.Context, token string) (*User, error) {
 	var tokenID, userID string
 	err = tx.QueryRow(ctx,
 		`UPDATE email_verification_tokens SET used_at = now()
-   WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+   WHERE token_hash = $1 AND used_at IS NULL AND superseded_at IS NULL AND expires_at > now()
    RETURNING id, user_id`, digest).Scan(&tokenID, &userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -260,7 +260,7 @@ func (s *Store) ResendVerification(ctx context.Context, email string) (string, e
 	}
 
 	if _, err := tx.Exec(ctx,
-		`UPDATE email_verification_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, userID); err != nil {
+		`UPDATE email_verification_tokens SET superseded_at = now() WHERE user_id = $1 AND used_at IS NULL AND superseded_at IS NULL`, userID); err != nil {
 		return "", fmt.Errorf("auth: expire old tokens: %w", err)
 	}
 
@@ -336,13 +336,26 @@ func (s *Store) Login(ctx context.Context, email, password string) (*Session, *U
 	}
 
 	session := &Session{ID: sessionID, UserID: user.ID}
-	err = s.pool.QueryRow(ctx,
+	tx, txErr := s.pool.Begin(ctx)
+	if txErr != nil {
+		return nil, nil, "", fmt.Errorf("auth: begin transaction: %w", txErr)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	err = tx.QueryRow(ctx,
 		`INSERT INTO sessions (id, user_id, refresh_token_hash, expires_at)
    VALUES ($1, $2, $3, now() + interval '30 days')
    RETURNING expires_at, created_at, last_used_at`,
 		sessionID, user.ID, HashToken(raw)).Scan(&session.ExpiresAt, &session.CreatedAt, &session.LastUsedAt)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("auth: create session: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO session_refresh_token_history (session_id, token_hash) VALUES ($1, $2)`,
+		sessionID, HashToken(raw)); err != nil {
+		return nil, nil, "", fmt.Errorf("auth: record refresh token: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, "", fmt.Errorf("auth: commit session: %w", err)
 	}
 	return session, user, raw, nil
 }
@@ -376,7 +389,7 @@ func (s *Store) Refresh(ctx context.Context, rawToken string) (*Session, string,
 		}
 		err = tx.QueryRow(ctx,
 			`UPDATE sessions
-    SET previous_refresh_token_hash = refresh_token_hash,
+    SET
         refresh_token_hash = $2,
         expires_at = now() + interval '30 days',
         last_used_at = now()
@@ -385,6 +398,12 @@ func (s *Store) Refresh(ctx context.Context, rawToken string) (*Session, string,
 			session.ID, HashToken(next)).Scan(&session.ExpiresAt, &session.LastUsedAt)
 		if err != nil {
 			return nil, "", fmt.Errorf("auth: rotate refresh token: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO session_refresh_token_history (session_id, token_hash) VALUES ($1, $2)
+			 ON CONFLICT DO NOTHING`,
+			session.ID, HashToken(next)); err != nil {
+			return nil, "", fmt.Errorf("auth: record refresh token: %w", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, "", fmt.Errorf("auth: commit refresh: %w", err)
@@ -397,9 +416,11 @@ func (s *Store) Refresh(ctx context.Context, rawToken string) (*Session, string,
 
 	// Not the current token: it may be a replayed (rotated) token.
 	var sessionID, userID string
+	var alreadyRevoked *time.Time
 	err = tx.QueryRow(ctx,
-		`SELECT id, user_id FROM sessions
-   WHERE previous_refresh_token_hash = $1 AND revoked_at IS NULL`, digest).Scan(&sessionID, &userID)
+		`SELECT s.id, s.user_id, s.revoked_at FROM sessions s
+ JOIN session_refresh_token_history h ON h.session_id = s.id
+   WHERE h.token_hash = $1`, digest).Scan(&sessionID, &userID, &alreadyRevoked)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", fmt.Errorf("%w: refresh token is invalid", ErrInvalidToken)

@@ -60,10 +60,10 @@ func (a *api) limitAuth(next http.Handler) http.Handler {
 	})
 }
 
+// clientIP keys the limiter on the direct peer address. X-Forwarded-For is
+// deliberately ignored: it is client-controlled and would let a caller rotate
+// identities to evade the per-IP budget.
 func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		return forwarded
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

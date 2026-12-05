@@ -11,6 +11,7 @@ import (
 // Stable error codes. Clients switch on these, so they must not change.
 const (
 	CodeValidation         = "validation_error"
+	CodeBadRequest         = "bad_request"
 	CodeUnauthorized       = "unauthorized"
 	CodeForbidden          = "forbidden"
 	CodeNotFound           = "not_found"
@@ -80,7 +81,7 @@ func RateLimited(message string) *APIError {
 }
 
 func BadRequest(message string) *APIError {
-	return newAPIError(http.StatusBadRequest, CodeValidation, message, nil)
+	return newAPIError(http.StatusBadRequest, CodeBadRequest, message, nil)
 }
 
 func MethodNotAllowed(message string) *APIError {

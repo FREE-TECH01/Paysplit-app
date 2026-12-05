@@ -136,7 +136,7 @@ func registerHelper(t *testing.T, s *authServer, email string) authUser {
 func verifyHelper(t *testing.T, s *authServer, email string) {
 	t.Helper()
 	token := s.verificationToken(t, email)
-	status, body := s.post(t, "/auth/verify", `{"token":"`+token+`"}`, "")
+	status, body := s.post(t, "/auth/verify-email", `{"token":"`+token+`"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("verify status = %d, want 200; body = %s", status, body)
 	}
@@ -197,7 +197,7 @@ func TestRegisterVerifyAndResend(t *testing.T) {
 	verifyHelper(t, s, "ada@example.com")
 
 	// Reusing the token fails.
-	status, body = s.post(t, "/auth/verify", `{"token":"`+s.verificationToken(t, "ada@example.com")+`"}`, "")
+	status, body = s.post(t, "/auth/verify-email", `{"token":"`+s.verificationToken(t, "ada@example.com")+`"}`, "")
 	if status != http.StatusBadRequest {
 		t.Errorf("reused token status = %d, want 400; body = %s", status, body)
 	}
@@ -208,7 +208,7 @@ func TestResendExpiresOldToken(t *testing.T) {
 	registerHelper(t, s, "grace@example.com")
 	first := s.verificationToken(t, "grace@example.com")
 
-	status, _ := s.post(t, "/auth/resend", `{"email":"grace@example.com"}`, "")
+	status, _ := s.post(t, "/auth/resend-verification", `{"email":"grace@example.com"}`, "")
 	if status != http.StatusAccepted {
 		t.Fatalf("resend status = %d, want 202", status)
 	}
@@ -217,11 +217,11 @@ func TestResendExpiresOldToken(t *testing.T) {
 		t.Fatal("resend returned the same token; want a fresh one")
 	}
 
-	status, body := s.post(t, "/auth/verify", `{"token":"`+first+`"}`, "")
+	status, body := s.post(t, "/auth/verify-email", `{"token":"`+first+`"}`, "")
 	if status == http.StatusOK {
 		t.Errorf("old token after resend still verifies; body = %s", body)
 	}
-	status, body = s.post(t, "/auth/verify", `{"token":"`+second+`"}`, "")
+	status, body = s.post(t, "/auth/verify-email", `{"token":"`+second+`"}`, "")
 	if status != http.StatusOK {
 		t.Errorf("new token verify status = %d, want 200; body = %s", status, body)
 	}
