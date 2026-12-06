@@ -21,6 +21,9 @@ const (
 	CodeServiceUnavailable  = "service_unavailable"
 	CodeProviderUnavailable = "provider_unavailable"
 	CodeRateLimited         = "rate_limited"
+	// CodeIdempotencyConflict reports a reused Idempotency-Key with a
+	// different request body (spec §11).
+	CodeIdempotencyConflict = "idempotency_conflict"
 )
 
 // APIError is an error with an HTTP status, a stable code, and a message safe
@@ -75,6 +78,10 @@ func Forbidden(message string) *APIError {
 
 func Conflict(message string) *APIError {
 	return newAPIError(http.StatusConflict, CodeConflict, message, nil)
+}
+
+func IdempotencyConflict(message string) *APIError {
+	return newAPIError(http.StatusConflict, CodeIdempotencyConflict, message, nil)
 }
 
 func RateLimited(message string) *APIError {

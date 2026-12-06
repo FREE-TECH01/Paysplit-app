@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
+	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
@@ -72,6 +73,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.kyc = kyc.NewStore(deps.Pool, deps.KYCMatchThreshold)
 		api.salary = salary.NewStore(deps.Pool)
 		api.ledger = ledger.NewStore(deps.Pool)
+		api.idempotency = idempotency.NewStore(deps.Pool)
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
@@ -117,13 +119,16 @@ func New(deps Dependencies) (http.Handler, error) {
 }
 
 type api struct {
-	logger                  *slog.Logger
-	database                Pinger
-	readinessTimeout        time.Duration
-	store                   *auth.Store
-	kyc                     *kyc.Store
-	salary                  *salary.Store
-	ledger                  *ledger.Store
+	logger           *slog.Logger
+	database         Pinger
+	readinessTimeout time.Duration
+	store            *auth.Store
+	kyc              *kyc.Store
+	salary           *salary.Store
+	ledger           *ledger.Store
+	// idempotency stores the replay records behind manual money endpoints
+	// (spec §11). Money routes mount requireIdempotencyKey on top of it.
+	idempotency             *idempotency.Store
 	jwtSecret               string
 	limiter                 *rateLimiter
 	verification            provider.VerificationProvider
