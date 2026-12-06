@@ -578,6 +578,9 @@ func (s *Store) fail(ctx context.Context, transfer *Transfer, reason, message st
 	if err := postReversal(ctx, tx, locked); err != nil {
 		return nil, err
 	}
+	if err := notifyTransferFailed(ctx, tx, locked); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("transfers: commit failure: %w", err)
 	}
@@ -687,4 +690,24 @@ func postSettlementReversal(ctx context.Context, tx pgx.Tx, transfer *Transfer) 
 			{Account: salaryAccountName(transfer.UserID), Direction: ledger.Credit, AmountMinor: transfer.AmountMinor},
 		},
 	})
+}
+
+// notifyTransferFailed raises an in-app notification for a Transfer that failed
+// terminally (spec §13: Failed Transfer → email yes, in-app yes, mandatory).
+// It is called inside the same transaction as the failure write so the
+// notification and the money reversal commit together or not at all.
+func notifyTransferFailed(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
+	notificationID, err := id.New("nt_")
+	if err != nil {
+		return fmt.Errorf("transfers: %w", err)
+	}
+	body := "Your transfer could not be completed. Check the beneficiary's details and try again."
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO notifications (id, user_id, type, title, body)
+		 VALUES ($1, $2, $3, $4, $5)`,
+		notificationID, transfer.UserID, "transfer_failed",
+		"Transfer failed", body); err != nil {
+		return fmt.Errorf("transfers: notify transfer failure: %w", err)
+	}
+	return nil
 }

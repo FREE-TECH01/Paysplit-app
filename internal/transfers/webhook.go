@@ -166,18 +166,23 @@ func (s *Store) applyWebhookEvent(ctx context.Context, tx pgx.Tx, transferID str
 // applyWebhookFailure stops a Transfer the provider reported as failed. Money
 // that was never settled goes back to the Salary Account; money already posted
 // as settled is undone by the reversal instead.
+//
+// The stored FailureReason is not used to classify this event: it may carry a
+// prior attempt's transient reason ("request timed out") rather than the
+// provider's actual reason for this terminal failure, which would cause a
+// retryable classification and skip the notification. The webhook event itself
+// is a terminal answer from the provider, so we classify it as a terminal
+// rejection unconditionally.
 func (s *Store) applyWebhookFailure(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
-	reason, message := ReasonRejected,
-		"The bank could not complete this transfer. Check the beneficiary's details and retry."
-	if transfer.FailureReason != "" {
-		// The provider named the reason; use PaySplit's own normalization so the
-		// User is told the same thing for the same cause.
-		reason, message, _, _ = classify(errors.New(transfer.FailureReason))
-	}
 	if err := reverseCampaign(ctx, tx, transfer); err != nil {
 		return err
 	}
-	return markFailed(ctx, tx, transfer, reason, message)
+	reason, message := ReasonRejected,
+		"The bank could not complete this transfer. Check the beneficiary's details and retry."
+	if err := markFailed(ctx, tx, transfer, reason, message); err != nil {
+		return err
+	}
+	return notifyTransferFailed(ctx, tx, transfer)
 }
 
 // markFailed stops a Transfer inside the caller's transaction.

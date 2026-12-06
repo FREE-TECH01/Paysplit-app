@@ -791,3 +791,59 @@ func TestReconciliationDoesNotFlagAnUncertainRetryTransfer(t *testing.T) {
 		t.Errorf("transfer_unsettled issues = %d, want 0 (provider never saw the attempt; retry will reconcile it)", issues)
 	}
 }
+
+// TestTransferFailedWebhookRaisesANotification verifies that a terminal failure
+// reported via webhook raises an in-app notification (spec §13: Failed Transfer
+// → in-app yes, mandatory).
+func TestTransferFailedWebhookRaisesANotification(t *testing.T) {
+	f := newFixture(t)
+	transfer := f.recordInitiation(t, 250_000)
+
+	if _, err := f.store.ApplyWebhook(t.Context(), provider.PaymentEvent{
+		EventID:     "evt_failed_notify",
+		Type:        transfers.EventTransferFailed,
+		Reference:   transfer.ProviderReference,
+		AmountMinor: 250_000,
+		Currency:    "NGN",
+	}); err != nil {
+		t.Fatalf("ApplyWebhook() error = %v", err)
+	}
+
+	var count int
+	if err := f.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'transfer_failed'`,
+		userID).Scan(&count); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("transfer_failed notifications = %d, want 1", count)
+	}
+}
+
+// TestTransferTerminalFailureRaisesANotification verifies that a terminal
+// failure applied via the provider call (not webhook) also raises the
+// mandatory in-app notification.
+func TestTransferTerminalFailureRaisesANotification(t *testing.T) {
+	f := newFixture(t)
+	transfer := f.recordInitiation(t, 250_000)
+
+	// Queue a non-retryable failure so Initiate calls fail().
+	f.payment.QueueTransferResult(provider.TransferResult{
+		Status:        provider.TransferFailed,
+		FailureReason: "invalid_account_number",
+	})
+
+	if _, err := f.store.Initiate(t.Context(), transfer.ID); err != nil {
+		t.Fatalf("Initiate() error = %v", err)
+	}
+
+	var count int
+	if err := f.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'transfer_failed'`,
+		userID).Scan(&count); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("transfer_failed notifications = %d, want 1", count)
+	}
+}
