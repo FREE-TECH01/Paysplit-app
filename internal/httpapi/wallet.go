@@ -2,8 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -32,6 +37,40 @@ func (a *api) walletRoutes(router chi.Router) {
 	})
 }
 
+// parsePostingCursor decodes the opaque cursor a page ends with.
+func parsePostingCursor(raw string) (*wallets.PostingCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		CreatedAt time.Time `json:"created_at"`
+		ID        string    `json:"id"`
+	}
+	if err := json.Unmarshal(decoded, &payload); err != nil {
+		return nil, err
+	}
+	if payload.ID == "" || payload.CreatedAt.IsZero() {
+		return nil, errors.New("wallets: incomplete cursor")
+	}
+	return &wallets.PostingCursor{CreatedAt: payload.CreatedAt, ID: payload.ID}, nil
+}
+
+// encodePostingCursor encodes the cursor a page ends with.
+func encodePostingCursor(posting wallets.Posting) (string, error) {
+	encoded, err := json.Marshal(struct {
+		CreatedAt time.Time `json:"created_at"`
+		ID        string    `json:"id"`
+	}{posting.CreatedAt, posting.ID})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(encoded), nil
+}
+
 func walletPayload(wallet *wallets.Wallet, balance int64) map[string]any {
 	return map[string]any{
 		"id":            wallet.ID,
@@ -41,6 +80,7 @@ func walletPayload(wallet *wallets.Wallet, balance int64) map[string]any {
 		"description":   wallet.Description,
 		"status":        string(wallet.Status),
 		"balance_minor": balance,
+		"currency":      wallets.Currency,
 	}
 }
 
@@ -100,7 +140,7 @@ func (a *api) handleWalletGet(w http.ResponseWriter, r *http.Request) {
 	}
 	wallet, err := a.wallets.Get(r.Context(), authCtx.user.ID, chi.URLParam(r, "id"))
 	if err != nil {
-		writeWalletError(w, r, err)
+		writeWalletError(w, r, a.logger, err)
 		return
 	}
 	balance, err := a.wallets.Balance(r.Context(), wallet.ID)
@@ -111,19 +151,52 @@ func (a *api) handleWalletGet(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"wallet": walletPayload(wallet, balance)})
 }
 
+// walletPatchRequest updates only the fields the client sent (story 38:
+// "rename it or change its target"); unset fields keep their values.
+type walletPatchRequest struct {
+	Name        *string `json:"name"`
+	Category    *string `json:"category"`
+	Target      *string `json:"target"`
+	Description *string `json:"description"`
+}
+
 func (a *api) handleWalletUpdate(w http.ResponseWriter, r *http.Request) {
 	authCtx, ok := authFromContext(r.Context())
 	if !ok {
 		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
 		return
 	}
-	var req wallets.Input
+	var req walletPatchRequest
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	wallet, err := a.wallets.Update(r.Context(), authCtx.user.ID, chi.URLParam(r, "id"), req)
+	walletID := chi.URLParam(r, "id")
+	current, err := a.wallets.Get(r.Context(), authCtx.user.ID, walletID)
 	if err != nil {
-		writeWalletError(w, r, err)
+		writeWalletError(w, r, a.logger, err)
+		return
+	}
+	input := wallets.Input{
+		Name:        current.Name,
+		Category:    current.Category,
+		Target:      current.Target,
+		Description: current.Description,
+	}
+	if req.Name != nil {
+		input.Name = *req.Name
+	}
+	if req.Category != nil {
+		input.Category = *req.Category
+	}
+	if req.Target != nil {
+		input.Target = *req.Target
+	}
+	if req.Description != nil {
+		input.Description = *req.Description
+	}
+	wallet, err := a.wallets.Update(r.Context(), authCtx.user.ID, walletID, input)
+	if err != nil {
+		writeWalletError(w, r, a.logger, err)
 		return
 	}
 	balance, err := a.wallets.Balance(r.Context(), wallet.ID)
@@ -157,7 +230,7 @@ func (a *api) handleWalletDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := a.wallets.Delete(r.Context(), authCtx.user.ID, walletID); err != nil {
-		writeWalletError(w, r, err)
+		writeWalletError(w, r, a.logger, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -169,24 +242,46 @@ func (a *api) handleWalletTransactions(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
 		return
 	}
-	movements, err := a.wallets.Transactions(r.Context(), authCtx.user.ID, chi.URLParam(r, "id"))
+	after, err := parsePostingCursor(r.URL.Query().Get("cursor"))
 	if err != nil {
-		writeWalletError(w, r, err)
+		WriteError(w, r, a.logger, Validation("The cursor is invalid."))
 		return
 	}
-	transactions := make([]map[string]any, 0, len(movements))
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, convErr := strconv.Atoi(raw)
+		if convErr != nil || parsed < 1 {
+			WriteError(w, r, a.logger, Validation("The limit must be a positive number."))
+			return
+		}
+		limit = parsed
+	}
+	movements, err := a.wallets.Postings(r.Context(), authCtx.user.ID, chi.URLParam(r, "id"), after, limit)
+	if err != nil {
+		writeWalletError(w, r, a.logger, err)
+		return
+	}
+	postings := make([]map[string]any, 0, len(movements))
 	for _, movement := range movements {
-		transactions = append(transactions, map[string]any{
-			"id":           movement.EntryID,
-			"reference":    movement.Reference,
-			"description":  movement.Description,
-			"direction":    string(movement.Direction),
-			"amount_minor": movement.AmountMinor,
-			"account":      movement.Account,
-			"created_at":   movement.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+		postings = append(postings, map[string]any{
+			"id":               movement.ID,
+			"journal_entry_id": movement.EntryID,
+			"reference":        movement.Reference,
+			"description":      movement.Description,
+			"direction":        string(movement.Direction),
+			"amount_minor":     movement.AmountMinor,
+			"account":          movement.Account,
+			"currency":         wallets.Currency,
+			"created_at":       movement.CreatedAt.UTC().Format(time.RFC3339),
 		})
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"transactions": transactions})
+	body := map[string]any{"postings": postings}
+	if len(movements) == limit {
+		if cursor, encErr := encodePostingCursor(movements[len(movements)-1]); encErr == nil {
+			body["next_cursor"] = cursor
+		}
+	}
+	WriteJSON(w, http.StatusOK, body)
 }
 
 type walletReturnRequest struct {
@@ -218,7 +313,7 @@ func (a *api) handleWalletReturn(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, wallets.ErrDuplicateReturn):
 			// The middleware already replays or conflicts on key reuse; this
 			// is the database backstop and should not surface.
-			WriteError(w, r, a.logger, Conflict("This idempotency key has already been used."))
+			WriteError(w, r, a.logger, IdempotencyConflict("This idempotency key has already been used."))
 		default:
 			WriteError(w, r, a.logger, Internal(err))
 		}
@@ -228,22 +323,23 @@ func (a *api) handleWalletReturn(w http.ResponseWriter, r *http.Request) {
 		"id":           ret.ID,
 		"wallet_id":    ret.WalletID,
 		"amount_minor": ret.AmountMinor,
+		"currency":     wallets.Currency,
 		"status":       ret.Status,
-		"created_at":   ret.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		"created_at":   ret.CreatedAt.Format(time.RFC3339),
 	}})
 }
 
-func writeWalletError(w http.ResponseWriter, r *http.Request, err error) {
+func writeWalletError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
 	switch {
 	case wallets.IsValidation(err):
-		WriteError(w, r, nil, Validation("The wallet fields are invalid."))
+		WriteError(w, r, logger, Validation("The wallet fields are invalid."))
 	case errors.Is(err, wallets.ErrDuplicateName):
-		WriteError(w, r, nil, Conflict("An active wallet already uses this name."))
+		WriteError(w, r, logger, Conflict("An active wallet already uses this name."))
 	case errors.Is(err, wallets.ErrNotFound):
-		WriteError(w, r, nil, NotFound("No such wallet."))
+		WriteError(w, r, logger, NotFound("No such wallet."))
 	case errors.Is(err, wallets.ErrBalanceNonZero):
-		WriteError(w, r, nil, Conflict("The wallet balance is greater than zero. Return the funds first."))
+		WriteError(w, r, logger, Conflict("The wallet balance is greater than zero. Return the funds first."))
 	default:
-		WriteError(w, r, nil, Internal(err))
+		WriteError(w, r, logger, Internal(err))
 	}
 }

@@ -2,14 +2,13 @@ package wallets
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/dblock"
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 )
@@ -52,7 +51,7 @@ func (s *Store) Return(ctx context.Context, userID, walletID, idempotencyKey str
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	lockKey, err := advisoryKey(walletID)
+	lockKey, err := dblock.Key("wallet", walletID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +69,8 @@ func (s *Store) Return(ctx context.Context, userID, walletID, idempotencyKey str
 		return nil, fmt.Errorf("wallets: load wallet: %w", err)
 	}
 	if status != StatusActive {
-		return nil, fmt.Errorf("%w: the wallet is deleted", ErrValidation)
+		// A deleted Wallet is indistinguishable from one that never existed.
+		return nil, ErrNotFound
 	}
 
 	var balance int64
@@ -87,15 +87,18 @@ func (s *Store) Return(ctx context.Context, userID, walletID, idempotencyKey str
 	if err != nil {
 		return nil, err
 	}
-	tag, err := tx.Exec(ctx,
+	var storedStatus string
+	var storedAt time.Time
+	err = tx.QueryRow(ctx,
 		`INSERT INTO wallet_returns (id, user_id, wallet_id, amount_minor, idempotency_key)
-		 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
-		returnID, userID, walletID, amountMinor, idempotencyKey)
+		 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, idempotency_key) DO NOTHING
+		 RETURNING status, created_at`,
+		returnID, userID, walletID, amountMinor, idempotencyKey).Scan(&storedStatus, &storedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrDuplicateReturn
+	}
 	if err != nil {
 		return nil, fmt.Errorf("wallets: record return: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrDuplicateReturn
 	}
 
 	// The Wallet Return posting rule (spec §8): WALLET debited, SALARY_ACCOUNT
@@ -120,21 +123,8 @@ func (s *Store) Return(ctx context.Context, userID, walletID, idempotencyKey str
 		UserID:         userID,
 		WalletID:       walletID,
 		AmountMinor:    amountMinor,
-		Status:         "completed",
+		Status:         storedStatus,
 		IdempotencyKey: idempotencyKey,
-		CreatedAt:      time.Now().UTC(),
+		CreatedAt:      storedAt.UTC(),
 	}, nil
-}
-
-// advisoryKey derives a stable lock key from the wallet id.
-func advisoryKey(walletID string) (int64, error) {
-	sum := sha256.Sum256([]byte("wallet:" + walletID))
-	key := int64(binary.BigEndian.Uint64(sum[:8]))
-	if key < 0 {
-		key = -key
-	}
-	if key == 0 {
-		key = 1
-	}
-	return key, nil
 }

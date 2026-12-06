@@ -8,11 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/dblock"
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 )
@@ -36,6 +39,9 @@ func IsValidation(err error) bool { return errors.Is(err, ErrValidation) }
 type Status string
 
 const (
+	// Currency is the code every amount_minor is expressed in (spec §2.3).
+	Currency = "NGN"
+
 	StatusActive  Status = "active"
 	StatusDeleted Status = "deleted"
 )
@@ -177,23 +183,54 @@ func (s *Store) Update(ctx context.Context, userID, walletID string, in Input) (
 }
 
 // Delete soft-deletes an active Wallet. It is refused while the derived
-// balance is greater than zero: funds must be returned first (spec §7).
+// balance is greater than zero: funds must be returned first (spec §7). The
+// check and the delete share one transaction under the per-Wallet advisory
+// lock, so an Allocation landing mid-check cannot orphan funds.
 func (s *Store) Delete(ctx context.Context, userID, walletID string) error {
-	balance, err := s.Balance(ctx, walletID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("wallets: begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	lockKey, err := dblock.Key("wallet", walletID)
 	if err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("wallets: lock wallet: %w", err)
+	}
+
+	var status Status
+	err = tx.QueryRow(ctx,
+		`SELECT status FROM wallets WHERE id = $1 AND user_id = $2`, walletID, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("wallets: load wallet: %w", err)
+	}
+	if status != StatusActive {
+		return ErrNotFound
+	}
+
+	var balance int64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor ELSE -amount_minor END), 0)
+		 FROM ledger_postings WHERE account = $1`, AccountName(walletID)).Scan(&balance); err != nil {
+		return fmt.Errorf("wallets: derive balance: %w", err)
 	}
 	if balance != 0 {
 		return fmt.Errorf("%w: balance is %d minor", ErrBalanceNonZero, balance)
 	}
-	tag, err := s.pool.Exec(ctx,
+
+	if _, err := tx.Exec(ctx,
 		`UPDATE wallets SET status = 'deleted', updated_at = now()
-		 WHERE id = $1 AND user_id = $2 AND status = 'active'`, walletID, userID)
-	if err != nil {
+		 WHERE id = $1 AND user_id = $2`, walletID, userID); err != nil {
 		return fmt.Errorf("wallets: delete wallet: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("wallets: commit delete: %w", err)
 	}
 	return nil
 }
@@ -220,11 +257,8 @@ func validateInput(in Input) error {
 }
 
 func isUniqueViolation(err error) bool {
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 // Posting sides a Wallet movement can take, aliased from the Ledger.
@@ -233,8 +267,9 @@ const (
 	Debit  = ledger.Debit
 )
 
-// Movement is one Ledger Posting touching a Wallet, with its journal context.
-type Movement struct {
+// Posting is one Ledger Posting touching a Wallet, with its journal context.
+type Posting struct {
+	ID          string
 	EntryID     string
 	Reference   string
 	Description string
@@ -244,34 +279,51 @@ type Movement struct {
 	CreatedAt   time.Time
 }
 
-// Transactions lists the Wallet's movements oldest first. Ownership is
-// enforced: another User's Wallet is not found.
-func (s *Store) Transactions(ctx context.Context, userID, walletID string) ([]Movement, error) {
+// Postings lists the Wallet's Ledger Postings oldest first, cursor-paginated
+// (spec §16). after == nil starts at the beginning; limit bounds the page.
+// Ownership is enforced: another User's Wallet is not found.
+func (s *Store) Postings(ctx context.Context, userID, walletID string, after *PostingCursor, limit int) ([]Posting, error) {
 	if _, err := s.Get(ctx, userID, walletID); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT p.id, e.reference, e.description, p.direction, p.amount_minor, p.account, e.created_at
-		 FROM ledger_postings p
-		 JOIN journal_entries e ON e.id = p.entry_id
-		 WHERE p.account = $1
-		 ORDER BY e.created_at, p.id`, AccountName(walletID))
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	query := `SELECT p.id, e.id, e.reference, e.description, p.direction, p.amount_minor, p.account, e.created_at
+	 FROM ledger_postings p
+	 JOIN journal_entries e ON e.id = p.entry_id
+	 WHERE p.account = $1`
+	args := []any{AccountName(walletID)}
+	if after != nil {
+		args = append(args, after.CreatedAt, after.ID)
+		query += ` AND (e.created_at, p.id) > ($2, $3)`
+	}
+	query += ` ORDER BY e.created_at, p.id LIMIT $` + strconv.Itoa(len(args)+1)
+	args = append(args, limit)
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("wallets: list movements: %w", err)
+		return nil, fmt.Errorf("wallets: list postings: %w", err)
 	}
 	defer rows.Close()
 
-	movements := []Movement{}
+	postings := []Posting{}
 	for rows.Next() {
-		movement := Movement{}
-		if err := rows.Scan(&movement.EntryID, &movement.Reference, &movement.Description,
-			&movement.Direction, &movement.AmountMinor, &movement.Account, &movement.CreatedAt); err != nil {
-			return nil, fmt.Errorf("wallets: scan movement: %w", err)
+		posting := Posting{}
+		if err := rows.Scan(&posting.ID, &posting.EntryID, &posting.Reference, &posting.Description,
+			&posting.Direction, &posting.AmountMinor, &posting.Account, &posting.CreatedAt); err != nil {
+			return nil, fmt.Errorf("wallets: scan posting: %w", err)
 		}
-		movements = append(movements, movement)
+		postings = append(postings, posting)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("wallets: list movements: %w", err)
+		return nil, fmt.Errorf("wallets: list postings: %w", err)
 	}
-	return movements, nil
+	return postings, nil
+}
+
+// PostingCursor is the keyset position a page of Postings ends at.
+type PostingCursor struct {
+	CreatedAt time.Time
+	ID        string
 }

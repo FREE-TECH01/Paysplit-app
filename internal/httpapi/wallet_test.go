@@ -43,6 +43,20 @@ func doKeyed(t *testing.T, s *salaryServer, method, path, body, token, key strin
 	return response.StatusCode, responseBody, response.Header
 }
 
+func postingCursor(t *testing.T, body []byte) string {
+	t.Helper()
+	var payload struct {
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode cursor from %s: %v", body, err)
+	}
+	if payload.NextCursor == "" {
+		t.Fatalf("body %s has no next_cursor", body)
+	}
+	return payload.NextCursor
+}
+
 func walletID(t *testing.T, body []byte) string {
 	t.Helper()
 	var payload struct {
@@ -210,7 +224,41 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 		t.Fatalf("transactions status = %d, want 200; body = %s", status, histBody)
 	}
 	if strings.Count(string(histBody), `"direction"`) != 2 {
-		t.Errorf("transactions body = %s, want 2 movements", histBody)
+		t.Errorf("transactions body = %s, want 2 postings", histBody)
+	}
+	if !strings.Contains(string(histBody), `"postings"`) {
+		t.Errorf("transactions body = %s, want a postings payload", histBody)
+	}
+	if !strings.Contains(string(histBody), `"currency":"NGN"`) {
+		t.Errorf("transactions body = %s, want the currency on every posting", histBody)
+	}
+
+	// The cursor paginates: a limit of one returns one posting and a cursor.
+	status, page := s.get(t, "/wallets/"+id+"/transactions?limit=1", access)
+	if status != http.StatusOK {
+		t.Fatalf("page status = %d, want 200; body = %s", status, page)
+	}
+	if strings.Count(string(page), `"direction"`) != 1 {
+		t.Errorf("page body = %s, want 1 posting", page)
+	}
+	if !strings.Contains(string(page), `"next_cursor"`) {
+		t.Errorf("page body = %s, want a next cursor", page)
+	}
+	cursor := postingCursor(t, page)
+	status, page2 := s.get(t, "/wallets/"+id+"/transactions?limit=1&cursor="+cursor, access)
+	if status != http.StatusOK {
+		t.Fatalf("page 2 status = %d, want 200; body = %s", status, page2)
+	}
+	if strings.Count(string(page2), `"direction"`) != 1 {
+		t.Errorf("page 2 body = %s, want 1 posting", page2)
+	}
+	if string(page) == string(page2) {
+		t.Errorf("page 2 = %s, want the second page", page2)
+	}
+
+	// A malformed cursor is a validation error, not a 500.
+	if status, _ := s.get(t, "/wallets/"+id+"/transactions?cursor=not-a-cursor", access); status != http.StatusUnprocessableEntity {
+		t.Errorf("bad cursor status = %d, want 422", status)
 	}
 
 	// Return the rest, then the Wallet deletes.

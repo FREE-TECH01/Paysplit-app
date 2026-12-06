@@ -4,8 +4,6 @@ package salary
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -13,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/dblock"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -91,7 +90,7 @@ func (s *Store) provision(ctx context.Context, payment provider.PaymentProvider,
 	}
 	defer conn.Release()
 
-	key, err := advisoryKey(userID)
+	key, err := dblock.Key("salary-account", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,19 +179,6 @@ func isProviderStatus(status provider.SalaryAccountStatus) bool {
 		return true
 	}
 	return false
-}
-
-// advisoryKey derives a stable lock key from the user id.
-func advisoryKey(userID string) (int64, error) {
-	sum := sha256.Sum256([]byte("salary-account:" + userID))
-	key := int64(binary.BigEndian.Uint64(sum[:8]))
-	if key < 0 {
-		key = -key
-	}
-	if key == 0 {
-		key = 1
-	}
-	return key, nil
 }
 
 // markPending records that provisioning has started, so a user always has a row

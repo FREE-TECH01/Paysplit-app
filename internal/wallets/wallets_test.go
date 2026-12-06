@@ -354,22 +354,37 @@ func TestWalletTransactionsListMovements(t *testing.T) {
 		t.Fatalf("Return() error = %v", err)
 	}
 
-	movements, err := store.Transactions(ctx, "u_ada", wallet.ID)
+	postings, err := store.Postings(ctx, "u_ada", wallet.ID, nil, 50)
 	if err != nil {
-		t.Fatalf("Transactions() error = %v", err)
+		t.Fatalf("Postings() error = %v", err)
 	}
-	if len(movements) != 2 {
-		t.Fatalf("Transactions() returned %d movements, want 2", len(movements))
+	if len(postings) != 2 {
+		t.Fatalf("Postings() returned %d postings, want 2", len(postings))
 	}
 	// Oldest first: the allocation credit, then the return debit.
-	if movements[0].Direction != wallets.Credit || movements[0].AmountMinor != 50_00 {
-		t.Errorf("first movement = %+v, want credit 5000", movements[0])
+	if postings[0].Direction != wallets.Credit || postings[0].AmountMinor != 50_00 {
+		t.Errorf("first posting = %+v, want credit 5000", postings[0])
 	}
-	if movements[1].Direction != wallets.Debit || movements[1].AmountMinor != 20_00 {
-		t.Errorf("second movement = %+v, want debit 2000", movements[1])
+	if postings[1].Direction != wallets.Debit || postings[1].AmountMinor != 20_00 {
+		t.Errorf("second posting = %+v, want debit 2000", postings[1])
 	}
-	if !strings.HasPrefix(movements[1].Reference, "wallet-return:") {
-		t.Errorf("return reference = %q, want a wallet-return reference", movements[1].Reference)
+	if !strings.HasPrefix(postings[1].Reference, "wallet-return:") {
+		t.Errorf("return reference = %q, want a wallet-return reference", postings[1].Reference)
+	}
+	if postings[0].ID == "" || postings[1].ID == "" {
+		t.Error("postings without ids cannot be cursor-paginated")
+	}
+
+	// A cursor from the first posting returns only the second.
+	second, err := store.Postings(ctx, "u_ada", wallet.ID, &wallets.PostingCursor{
+		CreatedAt: postings[0].CreatedAt,
+		ID:        postings[0].ID,
+	}, 50)
+	if err != nil {
+		t.Fatalf("Postings(cursor) error = %v", err)
+	}
+	if len(second) != 1 || second[0].ID != postings[1].ID {
+		t.Errorf("cursor page = %+v, want only the second posting", second)
 	}
 
 	// Another User's wallet shows nothing.
@@ -378,8 +393,8 @@ func TestWalletTransactionsListMovements(t *testing.T) {
 		 VALUES ('u_george', 'George', 'B', 'george@example.com', 'hash')`); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
-	if _, err := store.Transactions(ctx, "u_george", wallet.ID); !errors.Is(err, wallets.ErrNotFound) {
-		t.Fatalf("other user Transactions() error = %v, want %v", err, wallets.ErrNotFound)
+	if _, err := store.Postings(ctx, "u_george", wallet.ID, nil, 50); !errors.Is(err, wallets.ErrNotFound) {
+		t.Fatalf("other user Postings() error = %v, want %v", err, wallets.ErrNotFound)
 	}
 }
 
