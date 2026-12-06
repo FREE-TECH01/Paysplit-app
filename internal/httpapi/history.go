@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -166,7 +167,7 @@ func writeStatementCSV(w http.ResponseWriter, statement *history.Statement) {
 	_ = writer.Write([]string{"opening", "", "", "", "", "", statement.Currency,
 		strconv.FormatInt(statement.OpeningBalance, 10)})
 	for _, movement := range statement.Movements {
-		_ = writer.Write([]string{"movement", movement.CreatedAt.Format(time.RFC3339),
+		_ = writer.Write([]string{"movement", movement.CreatedAt.UTC().Format(time.RFC3339),
 			movement.Reference, movement.Description, movement.Direction,
 			strconv.FormatInt(movement.AmountMinor, 10), movement.Currency,
 			strconv.FormatInt(movement.BalanceAfter, 10)})
@@ -187,7 +188,7 @@ func writeHistoryError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 
 // parseHistoryFilter reads the from, to, and direction query parameters.
 // From is inclusive and To exclusive; both are RFC 3339 timestamps.
-func parseHistoryFilter(q queryValues) (history.Filter, error) {
+func parseHistoryFilter(q url.Values) (history.Filter, error) {
 	filter := history.Filter{}
 	var err error
 	if filter.From, err = parseOptionalTime(q.Get("from"), "from"); err != nil {
@@ -205,11 +206,6 @@ func parseHistoryFilter(q queryValues) (history.Filter, error) {
 	return filter, nil
 }
 
-// queryValues is the slice of url.Values the filter parser reads.
-type queryValues interface {
-	Get(key string) string
-}
-
 func parseOptionalTime(raw, name string) (*time.Time, error) {
 	if raw == "" {
 		return nil, nil
@@ -222,14 +218,11 @@ func parseOptionalTime(raw, name string) (*time.Time, error) {
 }
 
 func parseStatementTime(raw, name string) (time.Time, error) {
-	if raw == "" {
+	parsed, err := parseOptionalTime(raw, name)
+	if err != nil || parsed == nil {
 		return time.Time{}, fmt.Errorf("The statement needs a %s timestamp.", name)
 	}
-	parsed, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("The %s must be an RFC 3339 timestamp.", name)
-	}
-	return parsed, nil
+	return *parsed, nil
 }
 
 // parseHistoryCursor decodes the opaque cursor a page ends with.
@@ -306,7 +299,7 @@ h1{font-size:1.4rem}dt{font-weight:600;margin-top:.75rem}dd{margin:0 0 .25rem 0}
 <dt>To</dt><dd>{{.Destination}}</dd>
 <dt>Reference</dt><dd>{{.Reference}}</dd>
 {{if .ProviderReference}}<dt>Provider reference</dt><dd>{{.ProviderReference}}</dd>{{end}}
-<dt>Date</dt><dd>{{.CreatedAt.Format "2006-01-02 15:04 UTC"}}</dd>
+<dt>Date</dt><dd>{{.CreatedAtUTC.Format "2006-01-02 15:04 UTC"}}</dd>
 </dl>
 </body>
 </html>`))

@@ -57,6 +57,10 @@ type Transaction struct {
 	CreatedAt         time.Time
 }
 
+// CreatedAtUTC renders the movement's moment in the platform's single
+// display zone: RFC 3339 UTC (spec §16).
+func (t *Transaction) CreatedAtUTC() time.Time { return t.CreatedAt.UTC() }
+
 // Cursor is the keyset position a page ends with: the entry's creation time
 // and ID, which together order history deterministically.
 type Cursor struct {
@@ -98,9 +102,9 @@ const ownsAccount = `(p.account = 'SALARY_ACCOUNT:' || $1
 // allocation moves money between two accounts the User owns, so the Salary
 // Account side is what the movement is measured by.
 const (
-	netSalary = `SUM(CASE WHEN p.direction = 'debit' THEN p.amount_minor ELSE -p.amount_minor END) FILTER (WHERE p.account = 'SALARY_ACCOUNT:' || $1)`
-	netUser   = `SUM(CASE WHEN p.direction = 'debit' THEN p.amount_minor ELSE -p.amount_minor END)`
-	netPick   = `COALESCE(NULLIF(` + netSalary + `, 0), ` + netUser + `)`
+	netSalary   = `SUM(CASE WHEN p.direction = 'debit' THEN p.amount_minor ELSE -p.amount_minor END) FILTER (WHERE p.account = 'SALARY_ACCOUNT:' || $1)`
+	netUser     = `SUM(CASE WHEN p.direction = 'debit' THEN p.amount_minor ELSE -p.amount_minor END)`
+	movementNet = `COALESCE(NULLIF(` + netSalary + `, 0), ` + netUser + `)`
 )
 
 // transactionSelect is the grouped projection: one row per Journal Entry that
@@ -113,8 +117,8 @@ SELECT e.id, e.reference, e.description, e.created_at,
        sides.source_account, sides.destination_account,
        COALESCE(tr.status, 'posted'),
        COALESCE(NULLIF(tr.provider_reference, ''), sp.provider_reference, ''),
-       CASE WHEN ` + netPick + ` >= 0 THEN 'out' ELSE 'in' END AS direction,
-       ABS(` + netPick + `) AS amount_minor
+       CASE WHEN ` + movementNet + ` >= 0 THEN 'out' ELSE 'in' END AS direction,
+       ABS(` + movementNet + `) AS amount_minor
 FROM journal_entries e
 JOIN ledger_postings p ON p.entry_id = e.id AND ` + ownsAccount + `
 LEFT JOIN LATERAL (

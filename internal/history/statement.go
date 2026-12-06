@@ -46,6 +46,10 @@ type Movement struct {
 // is the Ledger-derived balance at To, and every movement's running balance
 // lands on the closing balance: the export reconciles to the Ledger (story 84,
 // ADR 0006). Periods longer than twelve months are refused (story 85).
+//
+// Movements are windowed by the Journal Entry's creation time while the
+// opening and closing balances sum Postings; the two agree because a balanced
+// entry and its Postings commit together in one transaction (ADR 0006).
 func (s *Store) Statement(ctx context.Context, userID string, from, to time.Time) (*Statement, error) {
 	if !to.After(from) {
 		return nil, ErrInvalidRange
@@ -60,16 +64,11 @@ func (s *Store) Statement(ctx context.Context, userID string, from, to time.Time
 		From: from, To: to, Movements: []Movement{},
 	}
 
-	if err := s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor ELSE -amount_minor END), 0)
-		 FROM ledger_postings WHERE account = $1 AND created_at < $2`,
-		account, from).Scan(&statement.OpeningBalance); err != nil {
+	var err error
+	if statement.OpeningBalance, err = s.balanceAt(ctx, account, from); err != nil {
 		return nil, fmt.Errorf("history: opening balance: %w", err)
 	}
-	if err := s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor ELSE -amount_minor END), 0)
-		 FROM ledger_postings WHERE account = $1 AND created_at < $2`,
-		account, to).Scan(&statement.ClosingBalance); err != nil {
+	if statement.ClosingBalance, err = s.balanceAt(ctx, account, to); err != nil {
 		return nil, fmt.Errorf("history: closing balance: %w", err)
 	}
 
@@ -112,6 +111,20 @@ func (s *Store) Statement(ctx context.Context, userID string, from, to time.Time
 		return nil, fmt.Errorf("history: statement movements: %w", err)
 	}
 	return statement, nil
+}
+
+// balanceAt is the Ledger-derived balance of an account at a moment: credits
+// minus debits recorded strictly before it (ADR 0006).
+func (s *Store) balanceAt(ctx context.Context, account string, at time.Time) (int64, error) {
+	var balance int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor ELSE -amount_minor END), 0)
+		 FROM ledger_postings WHERE account = $1 AND created_at < $2`,
+		account, at).Scan(&balance)
+	if err != nil {
+		return 0, err
+	}
+	return balance, nil
 }
 
 func abs64(v int64) int64 {
