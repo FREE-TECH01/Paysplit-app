@@ -16,6 +16,10 @@ var (
 	ErrProviderUnavailable = errors.New("provider unavailable")
 	// ErrInvalidWebhookSignature rejects a callback whose signature check fails.
 	ErrInvalidWebhookSignature = errors.New("invalid webhook signature")
+	// ErrTransferNotFound reports a provider that has no record of a Transfer
+	// reference. Reconciliation reads it as "this attempt never reached the
+	// provider", which is what makes a retry after a timeout safe.
+	ErrTransferNotFound = errors.New("provider: transfer not found")
 )
 
 // VerificationStatus is the normalized outcome of an identity check. It uses

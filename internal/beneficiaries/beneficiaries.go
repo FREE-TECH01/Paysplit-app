@@ -327,6 +327,44 @@ func (s *Store) Delete(ctx context.Context, userID, beneficiaryID string) error 
 	return nil
 }
 
+// PayoutDetails are the provider-facing payout details of a Beneficiary.
+// PayoutDetails is the only path that hands a raw account number back out of
+// this package; it exists for the Transfer hand-off (issue 12) and for nothing
+// else, so every other caller keeps working with the masked display value.
+type PayoutDetails struct {
+	AccountNumber string
+	BankCode      string
+	BankName      string
+	AccountName   string
+	Narration     string
+}
+
+// PayoutDetails returns the decrypted payout details of one Beneficiary the
+// User owns, or ErrNotFound when the Beneficiary is missing or soft-deleted. A
+// deleted Beneficiary cannot be paid, so a Transfer against one fails.
+func (s *Store) PayoutDetails(ctx context.Context, userID, beneficiaryID string) (*PayoutDetails, error) {
+	var sealed []byte
+	details := PayoutDetails{}
+	err := s.pool.QueryRow(ctx,
+		`SELECT account_number_enc, bank_code, bank_name, account_name, narration
+		 FROM beneficiaries
+		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
+		beneficiaryID, userID).Scan(&sealed, &details.BankCode, &details.BankName,
+		&details.AccountName, &details.Narration)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("beneficiaries: read payout details: %w", err)
+	}
+	opened, err := s.cipher.Open(sealed)
+	if err != nil {
+		return nil, fmt.Errorf("beneficiaries: open account number: %w", err)
+	}
+	details.AccountNumber = string(opened)
+	return &details, nil
+}
+
 // Lookup resolves an account through the provider without storing anything.
 func (s *Store) Lookup(ctx context.Context, accountNumber, bankCode string) (string, error) {
 	if strings.TrimSpace(accountNumber) == "" {

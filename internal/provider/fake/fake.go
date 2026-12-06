@@ -116,16 +116,21 @@ type Payment struct {
 	lookupResults   []provider.TransferResult
 	lookupErr       error
 	webhookSecret   string
-	initiateCalls   int
-	resolveCalls    int
-	lookupCalls     int
-	provisionCalls  int
+	// recorded is the provider's own view of what it was asked to pay, keyed
+	// by the reference the caller used.
+	recorded       map[string]provider.TransferResult
+	references     []string
+	initiateCalls  int
+	resolveCalls   int
+	lookupCalls    int
+	provisionCalls int
 }
 
 // NewPayment returns a Payment fake with deterministic active accounts, a small
 // bank list, and successful Transfers.
 func NewPayment() *Payment {
 	return &Payment{
+		recorded: map[string]provider.TransferResult{},
 		salaryAccount: provider.SalaryAccount{
 			ProviderReference: "fake-salary-account",
 			AccountNumber:     "0123456789",
@@ -260,21 +265,32 @@ func (f *Payment) InitiateTransfer(ctx context.Context, request provider.Transfe
 	f.initiateCalls++
 
 	if f.transferErr != nil {
+		// A call that errored is recorded nowhere: whether the provider took
+		// the payment is exactly what the caller cannot know.
 		return provider.TransferResult{}, f.transferErr
 	}
+
+	var result provider.TransferResult
 	if len(f.transferResults) > 0 {
-		result := f.transferResults[0]
+		result = f.transferResults[0]
 		f.transferResults = f.transferResults[1:]
-		if result.Reference == "" {
-			result.Reference = request.Reference
-		}
-		return result, nil
+	} else {
+		result = provider.TransferResult{Status: provider.TransferSuccess}
 	}
-	return provider.TransferResult{Reference: request.Reference, Status: provider.TransferSuccess}, nil
+	if result.Reference == "" {
+		result.Reference = request.Reference
+	}
+	if result.Status != provider.TransferPending {
+		f.recorded[request.Reference] = result
+	}
+	f.references = append(f.references, request.Reference)
+	return result, nil
 }
 
-// LookupTransfer returns a queued result, then a deterministic success for
-// the reference.
+// LookupTransfer answers from what the provider was told: a queued result
+// first, then the last outcome recorded for that reference. A reference the
+// provider never saw is ErrTransferNotFound, which is how Reconciliation tells
+// an attempt that never landed from one that is still in flight.
 func (f *Payment) LookupTransfer(ctx context.Context, reference string) (provider.TransferResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -291,7 +307,21 @@ func (f *Payment) LookupTransfer(ctx context.Context, reference string) (provide
 		}
 		return result, nil
 	}
-	return provider.TransferResult{Reference: reference, Status: provider.TransferSuccess}, nil
+	if recorded, ok := f.recorded[reference]; ok {
+		recorded.Reference = reference
+		return recorded, nil
+	}
+	return provider.TransferResult{}, provider.ErrTransferNotFound
+}
+
+// InitiatedReferences reports the provider references the fake has been asked
+// to pay, in the order they arrived. A retry that reuses a reference shows up
+// once per attempt under the same name, and a second payment would show up as a
+// different one.
+func (f *Payment) InitiatedReferences() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.references...)
 }
 
 // ParseWebhook decodes a JSON PaymentEvent. When a webhook secret is

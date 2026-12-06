@@ -14,6 +14,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 )
 
 func (a *api) salaryRoutes(router chi.Router) {
@@ -187,6 +188,12 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Validation("The webhook body is invalid."))
 		return
 	}
+	if transfers.IsTransferEvent(event.Type) {
+		// A Transfer callback settles, fails, or reverses one Transfer; the
+		// money it committed sits in TRANSFERS_PAYABLE until then (spec §9).
+		a.applyTransferWebhook(w, r, event)
+		return
+	}
 	if event.Type != paymentEventChargeSuccess {
 		// Every other event is acknowledged without side effects (spec §12).
 		WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
@@ -250,4 +257,23 @@ func (a *api) runAutomaticExecution(r *http.Request, paymentID string) error {
 		return err
 	}
 	return nil
+}
+
+// applyTransferWebhook applies one payment callback to the Transfer it names.
+// A duplicate, unknown, or mismatched event is acknowledged: the provider
+// redelivers, and money that must be looked at by a human is recorded as a
+// reconciliation issue rather than guessed at (spec §10 and §14).
+func (a *api) applyTransferWebhook(w http.ResponseWriter, r *http.Request, event provider.PaymentEvent) {
+	outcome, err := a.transfers.ApplyWebhook(r.Context(), event)
+	if err != nil {
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
+	if outcome.State == transfers.WebhookMismatch {
+		// The provider settled an amount PaySplit did not commit. Acknowledged
+		// so the provider stops redelivering; a human resolves the issue.
+		WriteJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }

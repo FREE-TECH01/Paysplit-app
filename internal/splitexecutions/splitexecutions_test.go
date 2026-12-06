@@ -12,6 +12,7 @@ import (
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
 	"github.com/FREE-TECH01/Paysplit-app/internal/testutil"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 )
 
 const userID = "u_ada"
@@ -315,7 +316,7 @@ func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
 	// The Transfer intent debits the Salary Account and credits
 	// TRANSFERS_PAYABLE (spec §9).
 	ledgerStore := ledger.NewStore(pool)
-	balance, err := ledgerStore.Balance(t.Context(), splitexecutions.TransfersPayableAccount)
+	balance, err := ledgerStore.Balance(t.Context(), transfers.TransfersPayableAccount)
 	if err != nil {
 		t.Fatalf("transfers payable balance: %v", err)
 	}

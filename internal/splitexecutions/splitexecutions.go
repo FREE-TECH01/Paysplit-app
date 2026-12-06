@@ -18,12 +18,9 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
-
-// TransfersPayableAccount is the liability account holding in-flight
-// transfers (spec §9 chart of accounts).
-const TransfersPayableAccount = "TRANSFERS_PAYABLE"
 
 func salaryAccountName(userID string) string { return "SALARY_ACCOUNT:" + userID }
 
@@ -400,29 +397,21 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 			return nil, err
 		}
 	case splitrules.DestinationBeneficiary:
-		// Transfer intent: SALARY_ACCOUNT debited, TRANSFERS_PAYABLE
-		// credited; the Transfer is handed to the provider (issue 12).
-		transferID, err := id.New("tr_")
+		// The Transfer owns its own money movement: it is recorded and the
+		// Salary Account is debited into TRANSFERS_PAYABLE in this same
+		// transaction (issue 12).
+		transfer, err := transfers.RecordInitiation(ctx, tx, transfers.Initiation{
+			AllocationID:    allocID,
+			UserID:          userID,
+			BeneficiaryID:   r.DestinationID,
+			SalaryPaymentID: paymentID,
+			AmountMinor:     requested,
+			Currency:        currency,
+		})
 		if err != nil {
-			return nil, fmt.Errorf("splitexecutions: %w", err)
-		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO transfers (id, allocation_id, user_id, beneficiary_id, salary_payment_id, amount_minor, currency)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			transferID, allocID, userID, r.DestinationID, paymentID, requested, currency); err != nil {
-			return nil, fmt.Errorf("splitexecutions: insert transfer: %w", err)
-		}
-		if err := ledger.PostIn(ctx, tx, ledger.Entry{
-			Reference:   "transfer-initiated:" + executionID + ":" + allocID,
-			Description: "transfer initiated",
-			Postings: []ledger.Posting{
-				{Account: salaryAccountName(userID), Direction: ledger.Debit, AmountMinor: requested},
-				{Account: TransfersPayableAccount, Direction: ledger.Credit, AmountMinor: requested},
-			},
-		}); err != nil {
 			return nil, err
 		}
-		alloc.TransferID = transferID
+		alloc.TransferID = transfer.ID
 	default:
 		return nil, fmt.Errorf("splitexecutions: unknown destination type %q", r.DestinationType)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
 
@@ -90,6 +91,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.beneficiaries = beneficiaries.NewStore(deps.Pool, deps.PaymentProvider, box)
 		api.splitrules = splitrules.NewStore(deps.Pool)
 		api.splitexecutions = splitexecutions.NewStore(deps.Pool)
+		api.transfers = transfers.NewStore(deps.Pool, deps.PaymentProvider, api.beneficiaries)
 		// Split Rules are the real Split Rule claims on Wallets and
 		// Beneficiaries; the delete guards consult them (issues 08, 09).
 		api.destinations = api.splitrules
@@ -142,6 +144,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.splitrules != nil {
 		api.splitRuleRoutes(router)
 	}
+	if api.transfers != nil {
+		api.transferRoutes(router)
+	}
 
 	return router, nil
 }
@@ -164,6 +169,9 @@ type api struct {
 	// splitexecutions runs the Split Engine against confirmed Salary
 	// Payments (issue 11).
 	splitexecutions *splitexecutions.Store
+	// transfers moves a Beneficiary Allocation to a bank account and keeps
+	// its money in TRANSFERS_PAYABLE until the provider settles it (issue 12).
+	transfers *transfers.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations            destinationChecker
