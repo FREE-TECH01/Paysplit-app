@@ -97,7 +97,7 @@ func (s *Store) ExecuteAutomatic(ctx context.Context, paymentID string) (*Execut
 		if len(rules) == 0 {
 			return ErrNoActiveRules
 		}
-		execution, err = s.runRules(ctx, tx, "automatic", paymentID, userID, amountMinor, remainingMinor, currency, rules)
+		execution, err = s.runExecution(ctx, tx, "automatic", paymentID, userID, amountMinor, remainingMinor, currency, rules)
 		return err
 	})
 	if err != nil {
@@ -154,7 +154,7 @@ func (s *Store) RunNow(ctx context.Context, userID string) (*Execution, error) {
 			// nothing left to allocate, the same empty state as no funds.
 			return ErrNoAvailableFunds
 		}
-		execution, err = s.runRules(ctx, tx, "manual", paymentID, userID, amountMinor, remainingMinor, currency, eligible)
+		execution, err = s.runExecution(ctx, tx, "manual", paymentID, userID, amountMinor, remainingMinor, currency, eligible)
 		return err
 	})
 	if err != nil {
@@ -212,10 +212,10 @@ func satisfiedRuleIDs(ctx context.Context, tx pgx.Tx, paymentID string) (map[str
 	return satisfied, nil
 }
 
-// runRules inserts the execution row, evaluates the given rules in order,
+// runExecution inserts the execution row, evaluates the given rules in order,
 // and finalizes the execution status (spec §8). It runs inside the caller's
 // transaction, which already holds the payment's lock.
-func (s *Store) runRules(ctx context.Context, tx pgx.Tx, trigger, paymentID, userID string, amountMinor, remainingMinor int64, currency string, rules []rule) (*Execution, error) {
+func (s *Store) runExecution(ctx context.Context, tx pgx.Tx, trigger, paymentID, userID string, amountMinor, remainingMinor int64, currency string, rules []rule) (*Execution, error) {
 	executionID, err := id.New("se_")
 	if err != nil {
 		return nil, fmt.Errorf("splitexecutions: %w", err)
@@ -225,6 +225,8 @@ func (s *Store) runRules(ctx context.Context, tx pgx.Tx, trigger, paymentID, use
 		 (id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		executionID, paymentID, userID, trigger, amountMinor, currency, StatusPending); err != nil {
+		// The unique constraint only exists for automatic executions; a
+		// manual run always inserts a separate row (ADR 0007).
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrAlreadyExecuted

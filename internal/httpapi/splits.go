@@ -42,9 +42,10 @@ func (a *api) handleRunNow(w http.ResponseWriter, r *http.Request) {
 func writeSplitError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
 	switch {
 	case errors.Is(err, splitexecutions.ErrNoAvailableFunds):
-		WriteError(w, r, logger, NoAvailableFunds("No salary payment has remaining funds to allocate."))
-	case errors.Is(err, splitexecutions.ErrPaymentNotFound):
-		WriteError(w, r, logger, NotFound("No such salary payment."))
+		// The empty state covers both no remaining funds and every rule
+		// already satisfied for the oldest payment, so the message says
+		// neither specifically (story 66).
+		WriteError(w, r, logger, NoAvailableFunds("There is nothing left to allocate right now."))
 	default:
 		WriteError(w, r, logger, Internal(err))
 	}
