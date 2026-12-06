@@ -7,7 +7,7 @@
 CREATE TABLE split_executions (
  id TEXT PRIMARY KEY,
  salary_payment_id TEXT NOT NULL REFERENCES salary_payments (id) ON DELETE RESTRICT,
- user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
  trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('automatic', 'manual')),
  base_amount_minor BIGINT NOT NULL CHECK (base_amount_minor >= 0),
  currency TEXT NOT NULL DEFAULT 'NGN',
@@ -28,11 +28,11 @@ CREATE UNIQUE INDEX split_executions_one_automatic_idx
 
 -- An Allocation snapshots the rule's name, method, value, priority, and
 -- Destination so history is stable after a rule changes (story 68).
-CREATE TABLE allocations (
+CREATE TABLE split_allocations (
  id TEXT PRIMARY KEY,
  split_execution_id TEXT NOT NULL REFERENCES split_executions (id) ON DELETE CASCADE,
  split_rule_id TEXT NOT NULL REFERENCES split_rules (id) ON DELETE RESTRICT,
- user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
  ordinal INT NOT NULL CHECK (ordinal > 0),
  rule_name TEXT NOT NULL,
  destination_type TEXT NOT NULL CHECK (destination_type IN ('wallet', 'beneficiary')),
@@ -41,6 +41,10 @@ CREATE TABLE allocations (
  fixed_minor BIGINT CHECK (fixed_minor IS NULL OR fixed_minor > 0),
  basis_points INT CHECK (basis_points IS NULL OR (basis_points BETWEEN 1 AND 10000)),
  priority SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 10),
+ CONSTRAINT split_allocations_method_value CHECK (
+  (method = 'fixed' AND fixed_minor IS NOT NULL AND basis_points IS NULL)
+  OR (method = 'percentage' AND basis_points IS NOT NULL AND fixed_minor IS NULL)
+ ),
  requested_amount_minor BIGINT NOT NULL CHECK (requested_amount_minor >= 0),
  allocated_amount_minor BIGINT NOT NULL DEFAULT 0 CHECK (allocated_amount_minor >= 0),
  status TEXT NOT NULL CHECK (status IN ('pending', 'success', 'skipped', 'failed', 'retrying')),
@@ -49,21 +53,29 @@ CREATE TABLE allocations (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX allocations_split_execution_idx ON allocations (split_execution_id);
-CREATE INDEX allocations_split_rule_idx ON allocations (split_rule_id);
+-- One allocation per rule per execution (spec §19); the engine
+-- evaluates each rule once, and this is the backstop.
+CREATE UNIQUE INDEX split_allocations_execution_rule_idx
+ ON split_allocations (split_execution_id, split_rule_id);
+CREATE INDEX split_allocations_split_rule_idx ON split_allocations (split_rule_id);
 
 -- A Transfer intent is the hand-off from a Beneficiary Allocation to the
 -- transfer path (issue 12 owns retries and reconciliation).
 CREATE TABLE transfers (
  id TEXT PRIMARY KEY,
- allocation_id TEXT NOT NULL UNIQUE REFERENCES allocations (id) ON DELETE CASCADE,
- user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+ allocation_id TEXT NOT NULL UNIQUE REFERENCES split_allocations (id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
  beneficiary_id TEXT NOT NULL REFERENCES beneficiaries (id) ON DELETE RESTRICT,
  salary_payment_id TEXT NOT NULL REFERENCES salary_payments (id) ON DELETE RESTRICT,
  amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
  currency TEXT NOT NULL DEFAULT 'NGN',
- status TEXT NOT NULL DEFAULT 'pending',
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'success', 'failed', 'retrying')),
  provider_reference TEXT NOT NULL DEFAULT '',
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- A settled provider reference is unique; '' means not yet handed off.
+CREATE UNIQUE INDEX transfers_provider_reference_idx
+ ON transfers (provider_reference)
+ WHERE provider_reference <> '';

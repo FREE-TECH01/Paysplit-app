@@ -44,6 +44,28 @@ type SalaryPayment struct {
 	OccurredAt        time.Time
 }
 
+// PaymentByProviderReference returns the Salary Payment recorded for one
+// provider reference. It lets the webhook retry the automatic Split Execution
+// after a replayed delivery without recording the payment twice.
+func (s *Store) PaymentByProviderReference(ctx context.Context, provider, providerReference string) (*SalaryPayment, error) {
+	payment := &SalaryPayment{}
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, user_id, provider, provider_reference, pay_cycle,
+		        amount_minor, allocated_minor, remaining_minor, currency, occurred_at
+		 FROM salary_payments WHERE provider = $1 AND provider_reference = $2`,
+		provider, providerReference).Scan(
+		&payment.ID, &payment.UserID, &payment.Provider, &payment.ProviderReference,
+		&payment.PayCycle, &payment.AmountMinor, &payment.AllocatedMinor,
+		&payment.RemainingMinor, &payment.Currency, &payment.OccurredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("salary: no payment recorded for reference %q", providerReference)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("salary: payment lookup: %w", err)
+	}
+	return payment, nil
+}
+
 // SalaryReceiptForEvent attributes a provider payment to the user whose Salary
 // Account received it and records it. It deduplicates on both the provider event
 // and the provider reference, so a redelivery never records twice.

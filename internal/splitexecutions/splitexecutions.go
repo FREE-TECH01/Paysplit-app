@@ -17,11 +17,9 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/dblock"
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
-
-// MaxBasisPoints is 100%: the percentage divisor (spec §8).
-const MaxBasisPoints = 10000
 
 // TransfersPayableAccount is the liability account holding in-flight
 // transfers (spec §9 chart of accounts).
@@ -72,9 +70,9 @@ func NewStore(pool *pgxpool.Pool) *Store {
 type rule struct {
 	ID              string
 	Name            string
-	DestinationType string
+	DestinationType splitrules.DestinationType
 	DestinationID   string
-	Method          string
+	Method          splitrules.Method
 	FixedMinor      int64
 	BasisPoints     int
 	Priority        int
@@ -116,6 +114,7 @@ func (s *Store) ExecuteAutomatic(ctx context.Context, paymentID string) (*Execut
 
 		remaining := remainingMinor
 		pending, succeeded, failed := 0, 0, 0
+		unfunded, zeroAmount := 0, 0
 		for i, r := range rules {
 			alloc, err := allocateRule(ctx, tx, executionID, paymentID, userID, currency, amountMinor, r, remaining, i+1)
 			if err != nil {
@@ -125,11 +124,15 @@ func (s *Store) ExecuteAutomatic(ctx context.Context, paymentID string) (*Execut
 			switch alloc.Status {
 			case AllocationPending:
 				pending++
-				succeeded++
 			case AllocationSuccess:
 				succeeded++
 			case AllocationSkipped, AllocationFailed:
 				failed++
+				if alloc.SkipReason == "zero_amount" {
+					zeroAmount++
+				} else {
+					unfunded++
+				}
 			}
 		}
 
@@ -142,7 +145,13 @@ func (s *Store) ExecuteAutomatic(ctx context.Context, paymentID string) (*Execut
 		case pending > 0:
 			status = StatusPending
 		case succeeded == 0 && failed > 0:
-			status, failureReason = StatusFailed, "insufficient_funds"
+			// An all-skipped run reports why nothing funded (spec §8).
+			status = StatusFailed
+			if unfunded > 0 {
+				failureReason = "insufficient_funds"
+			} else {
+				failureReason = "zero_amount"
+			}
 		case succeeded > 0 && failed > 0:
 			status = StatusPartiallyCompleted
 		}
@@ -284,7 +293,7 @@ func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execu
 		        a.fixed_minor, a.basis_points, a.priority,
 		        a.requested_amount_minor, a.allocated_amount_minor, a.status, a.skip_reason,
 		        t.id
-		 FROM allocations a
+		 FROM split_allocations a
 		 LEFT JOIN transfers t ON t.allocation_id = a.id
 		 WHERE a.split_execution_id = $1
 		 ORDER BY a.ordinal ASC`,
@@ -324,8 +333,8 @@ func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execu
 // are floored to the kobo (ADR 0002). Fixed rules are all-or-nothing.
 func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID, currency string, baseAmountMinor int64, r rule, remaining int64, ordinal int) (*Allocation, error) {
 	requested := r.FixedMinor
-	if r.Method == "percentage" {
-		requested = baseAmountMinor * int64(r.BasisPoints) / MaxBasisPoints
+	if r.Method == splitrules.MethodPercentage {
+		requested = baseAmountMinor * int64(r.BasisPoints) / splitrules.MaxBasisPoints
 	}
 
 	alloc := &Allocation{
@@ -333,14 +342,14 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 		Ordinal:              ordinal,
 		SplitRuleID:          r.ID,
 		RuleName:             r.Name,
-		DestinationType:      r.DestinationType,
+		DestinationType:      string(r.DestinationType),
 		DestinationID:        r.DestinationID,
-		Method:               r.Method,
+		Method:               string(r.Method),
 		Priority:             r.Priority,
 		RequestedAmountMinor: requested,
 		Status:               AllocationSuccess,
 	}
-	if r.Method == "fixed" {
+	if r.Method == splitrules.MethodFixed {
 		fixed := r.FixedMinor
 		alloc.FixedMinor = &fixed
 	} else {
@@ -377,11 +386,11 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 	}
 
 	switch r.DestinationType {
-	case "wallet":
+	case splitrules.DestinationWallet:
 		// Wallet allocation: SALARY_ACCOUNT debited, WALLET credited
 		// (spec §9 posting rules).
 		if err := ledger.PostIn(ctx, tx, ledger.Entry{
-			Reference:   "split:" + executionID + ":" + allocID,
+			Reference:   "wallet-allocation:" + executionID + ":" + allocID,
 			Description: "wallet allocation",
 			Postings: []ledger.Posting{
 				{Account: salaryAccountName(userID), Direction: ledger.Debit, AmountMinor: requested},
@@ -390,7 +399,7 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 		}); err != nil {
 			return nil, err
 		}
-	case "beneficiary":
+	case splitrules.DestinationBeneficiary:
 		// Transfer intent: SALARY_ACCOUNT debited, TRANSFERS_PAYABLE
 		// credited; the Transfer is handed to the provider (issue 12).
 		transferID, err := id.New("tr_")
@@ -404,7 +413,7 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 			return nil, fmt.Errorf("splitexecutions: insert transfer: %w", err)
 		}
 		if err := ledger.PostIn(ctx, tx, ledger.Entry{
-			Reference:   "split:" + executionID + ":" + allocID,
+			Reference:   "transfer-initiated:" + executionID + ":" + allocID,
 			Description: "transfer initiated",
 			Postings: []ledger.Posting{
 				{Account: salaryAccountName(userID), Direction: ledger.Debit, AmountMinor: requested},
@@ -414,6 +423,8 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 			return nil, err
 		}
 		alloc.TransferID = transferID
+	default:
+		return nil, fmt.Errorf("splitexecutions: unknown destination type %q", r.DestinationType)
 	}
 
 	// The Salary Payment's remaining amount is decremented atomically
@@ -430,7 +441,7 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 
 func insertAllocation(ctx context.Context, tx pgx.Tx, userID string, alloc *Allocation) error {
 	_, err := tx.Exec(ctx,
-		`INSERT INTO allocations
+		`INSERT INTO split_allocations
 		 (id, split_execution_id, split_rule_id, user_id, ordinal, rule_name,
 		  destination_type, destination_id, method, fixed_minor, basis_points,
 		  priority, requested_amount_minor, allocated_amount_minor, status, skip_reason)

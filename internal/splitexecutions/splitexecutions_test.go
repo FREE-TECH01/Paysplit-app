@@ -343,3 +343,27 @@ func TestExecuteAutomaticOncePerPayment(t *testing.T) {
 		t.Fatalf("second ExecuteAutomatic() error = %v, want ErrAlreadyExecuted", err)
 	}
 }
+
+// TestExecuteAutomaticAllZeroAmountReportsZeroAmount covers the case where
+// nothing was skipped for funds: every rule floored to zero, so the failure
+// reason is zero_amount rather than insufficient_funds.
+func TestExecuteAutomaticAllZeroAmountReportsZeroAmount(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_dust")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Dust", destinationType: "wallet", destinationID: "w_dust",
+		method: "percentage", basisPoints: ptrInt(50), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_dust_only", 1)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusFailed {
+		t.Errorf("status = %q, want failed", execution.Status)
+	}
+	if execution.FailureReason != "zero_amount" {
+		t.Errorf("failure reason = %q, want zero_amount", execution.FailureReason)
+	}
+}

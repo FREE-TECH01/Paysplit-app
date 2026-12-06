@@ -195,8 +195,16 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 	receipt, err := a.salary.SalaryReceiptForEvent(r.Context(), event)
 	if err != nil {
 		switch {
-		case errors.Is(err, salary.ErrDuplicateReceipt), errors.Is(err, salary.ErrUnknownDestination):
-			// A replay or an unattributed payment is acknowledged, not retried.
+		case errors.Is(err, salary.ErrUnknownDestination):
+			// An unattributed payment is acknowledged, not retried.
+			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			return
+		case errors.Is(err, salary.ErrDuplicateReceipt):
+			// A replay is acknowledged without recording twice, but a
+			// redelivery may arrive after a failed split execution, so the
+			// execution is retried against the existing Salary Payment
+			// (story 54: the split runs reliably once per salary).
+			a.retryAutomaticExecution(r, event.Reference)
 			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
 			return
 		}
@@ -206,14 +214,40 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 	// A confirmed Salary Payment triggers exactly one automatic Split
 	// Execution (spec §8, story 54). No active rules is the quiet path:
 	// the full amount simply remains Remaining Salary (story 55).
-	if a.splitexecutions != nil {
-		if _, err := a.splitexecutions.ExecuteAutomatic(r.Context(), receipt.ID); err != nil {
-			if !errors.Is(err, splitexecutions.ErrNoActiveRules) &&
-				!errors.Is(err, splitexecutions.ErrAlreadyExecuted) {
-				WriteError(w, r, a.logger, Internal(err))
-				return
-			}
-		}
+	if err := a.runAutomaticExecution(r, receipt.ID); err != nil {
+		WriteError(w, r, a.logger, Internal(err))
+		return
 	}
 	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": receipt.ID})
+}
+
+// retryAutomaticExecution re-runs the automatic execution for an already
+// recorded Salary Payment. A payment that cannot be found is a replay of an
+// event that was never attributed, so it stays quiet.
+func (a *api) retryAutomaticExecution(r *http.Request, providerReference string) {
+	payment, err := a.salary.PaymentByProviderReference(r.Context(), salary.ProviderPayment, providerReference)
+	if err != nil {
+		return
+	}
+	_ = a.runAutomaticExecution(r, payment.ID)
+}
+
+// runAutomaticExecution runs the automatic Split Execution for one Salary
+// Payment. Missing rules, an existing execution, or a missing payment are
+// quiet outcomes; anything else is surfaced so the webhook is retried.
+func (a *api) runAutomaticExecution(r *http.Request, paymentID string) error {
+	if a.splitexecutions == nil {
+		return nil
+	}
+	if _, err := a.splitexecutions.ExecuteAutomatic(r.Context(), paymentID); err != nil {
+		switch {
+		case errors.Is(err, splitexecutions.ErrNoActiveRules),
+			errors.Is(err, splitexecutions.ErrAlreadyExecuted),
+			errors.Is(err, splitexecutions.ErrPaymentNotFound):
+			return nil
+		}
+		a.logger.Warn("automatic split execution failed", "salary_payment", paymentID, "error", err)
+		return err
+	}
+	return nil
 }
