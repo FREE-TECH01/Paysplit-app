@@ -15,6 +15,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/beneficiaries"
 	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
+	"github.com/FREE-TECH01/Paysplit-app/internal/history"
 	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
@@ -92,6 +93,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.splitrules = splitrules.NewStore(deps.Pool)
 		api.splitexecutions = splitexecutions.NewStore(deps.Pool)
 		api.transfers = transfers.NewStore(deps.Pool, deps.PaymentProvider, api.beneficiaries)
+		api.history = history.NewStore(deps.Pool)
 		// Split Rules are the real Split Rule claims on Wallets and
 		// Beneficiaries; the delete guards consult them (issues 08, 09).
 		api.destinations = api.splitrules
@@ -147,6 +149,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.splitexecutions != nil {
 		api.splitRoutes(router)
 	}
+	if api.history != nil {
+		api.historyRoutes(router)
+	}
 	if api.transfers != nil {
 		api.transferRoutes(router)
 	}
@@ -175,6 +180,9 @@ type api struct {
 	// transfers moves a Beneficiary Allocation to a bank account and keeps
 	// its money in TRANSFERS_PAYABLE until the provider settles it (issue 12).
 	transfers *transfers.Store
+	// history projects the Ledger into the User's transaction history,
+	// receipts, and CSV statements (issue 14).
+	history *history.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations            destinationChecker
