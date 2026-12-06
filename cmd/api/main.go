@@ -66,6 +66,7 @@ func run() error {
 		PaymentProvider:         providerSet.Payment,
 		Pool:                    pool,
 		JWTSecret:               cfg.JWTSecret,
+		EncryptionKey:           cfg.EncryptionKeyBytes(),
 		KYCMatchThreshold:       int(cfg.KYCMatchThreshold),
 		WebhookSecretSet:        cfg.VerificationWebhookSecret != "",
 		PaymentWebhookSecretSet: cfg.PaymentWebhookSecret != "",

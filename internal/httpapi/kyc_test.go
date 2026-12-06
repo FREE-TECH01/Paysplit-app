@@ -44,6 +44,7 @@ func newKYCServer(t *testing.T) *kycServer {
 		VerificationProvider: verification,
 		PaymentProvider:      fake.NewPayment(),
 		JWTSecret:            secret,
+		EncryptionKey:        make([]byte, 32),
 		WebhookSecretSet:     true,
 	})
 	if err != nil {
@@ -328,6 +329,7 @@ func TestKYCWebhookNotMountedWithoutSecret(t *testing.T) {
 		VerificationProvider: fake.NewVerification(),
 		PaymentProvider:      fake.NewPayment(),
 		JWTSecret:            "test-jwt-secret-that-is-long-enough",
+		EncryptionKey:        make([]byte, 32),
 	})
 	if err != nil {
 		t.Fatalf("httpapi.New() error = %v", err)

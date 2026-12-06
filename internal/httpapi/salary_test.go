@@ -46,6 +46,7 @@ func newSalaryServer(t *testing.T) *salaryServer {
 		VerificationProvider:    verification,
 		PaymentProvider:         payment,
 		JWTSecret:               secret,
+		EncryptionKey:           make([]byte, 32),
 		PaymentWebhookSecretSet: true,
 	})
 	if err != nil {

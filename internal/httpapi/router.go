@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
+	"github.com/FREE-TECH01/Paysplit-app/internal/beneficiaries"
+	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
 	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
@@ -38,6 +40,9 @@ type Dependencies struct {
 	// optional so the walking-skeleton router keeps working without them.
 	Pool      *pgxpool.Pool
 	JWTSecret string
+	// EncryptionKey is the 32-byte AES-256 key sealing beneficiary account
+	// numbers at rest (config.EncryptionKeyBytes).
+	EncryptionKey []byte
 	// KYCMatchThreshold is the minimum selfie match score for approval. Zero
 	// uses the kyc package default.
 	KYCMatchThreshold int
@@ -76,6 +81,11 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.ledger = ledger.NewStore(deps.Pool)
 		api.idempotency = idempotency.NewStore(deps.Pool)
 		api.wallets = wallets.NewStore(deps.Pool, api.ledger)
+		box, err := cipher.New(deps.EncryptionKey)
+		if err != nil {
+			return nil, fmt.Errorf("httpapi: encryption key: %w", err)
+		}
+		api.beneficiaries = beneficiaries.NewStore(deps.Pool, deps.PaymentProvider, box)
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
@@ -119,6 +129,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.wallets != nil {
 		api.walletRoutes(router)
 	}
+	if api.beneficiaries != nil {
+		api.beneficiaryRoutes(router)
+	}
 
 	return router, nil
 }
@@ -134,10 +147,11 @@ type api struct {
 	// idempotency stores the replay records behind manual money endpoints.
 	// The §11 money routes (wallet return, run now, pay-in, transfer retry)
 	// mount requireIdempotencyKey on top of it as they land.
-	idempotency *idempotency.Store
-	wallets     *wallets.Store
-	// destinations reports Split Rule claims on Wallets. It is nil until
-	// Split Rules land (issue 10).
+	idempotency   *idempotency.Store
+	wallets       *wallets.Store
+	beneficiaries *beneficiaries.Store
+	// destinations reports Split Rule claims on Wallets and Beneficiaries.
+	// It is nil until Split Rules land (issue 10).
 	destinations            destinationChecker
 	jwtSecret               string
 	limiter                 *rateLimiter

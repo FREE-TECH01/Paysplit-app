@@ -39,6 +39,7 @@ func newAuthServer(t *testing.T) *authServer {
 		VerificationProvider: fake.NewVerification(),
 		PaymentProvider:      fake.NewPayment(),
 		JWTSecret:            secret,
+		EncryptionKey:        make([]byte, 32),
 	})
 	if err != nil {
 		t.Fatalf("httpapi.New() error = %v", err)
