@@ -2,7 +2,9 @@
 // endpoints (issue 07, spec §11). A client that retries with the same
 // Idempotency-Key and the same body replays the stored response instead of
 // executing the action again; the same key with a different body conflicts.
-// Keys are scoped by User and route and expire after 24 hours.
+// Keys are scoped by User and route and expire after 24 hours. A claim whose
+// process died before completing it stays in flight until its key expires;
+// the daily cleanup job reclaims it then.
 package idempotency
 
 import (

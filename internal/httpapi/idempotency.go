@@ -55,8 +55,10 @@ func (a *api) requireIdempotencyKey(next http.Handler) http.Handler {
 		claim, err := a.idempotency.Claim(r.Context(), authCtx.user.ID, routeScope(r), key, body)
 		if err != nil {
 			if errors.Is(err, idempotency.ErrPending) {
-				WriteError(w, r, a.logger, IdempotencyConflict(
-					"A request with this "+IdempotencyKeyHeader+" is still being processed. Retry shortly."))
+				// The action is still running: this is not a poisoned key, so the
+				// client gets a retryable 503, not idempotency_conflict.
+				WriteError(w, r, a.logger, newAPIError(http.StatusServiceUnavailable, CodeServiceUnavailable,
+					"A request with this "+IdempotencyKeyHeader+" is still being processed. Retry shortly.", nil))
 				return
 			}
 			WriteError(w, r, a.logger, Internal(err))
@@ -117,9 +119,10 @@ func (rec *responseRecorder) WriteHeader(status int) {
 	rec.ResponseWriter.WriteHeader(status)
 }
 
+// Write buffers the whole body: a replay must be byte-identical, so a
+// truncated capture would corrupt the replayed response. Guarded responses
+// are JSON envelopes, so the capture stays small.
 func (rec *responseRecorder) Write(chunk []byte) (int, error) {
-	if len(rec.body) < 1<<20 {
-		rec.body = append(rec.body, chunk...)
-	}
+	rec.body = append(rec.body, chunk...)
 	return rec.ResponseWriter.Write(chunk)
 }

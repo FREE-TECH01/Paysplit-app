@@ -126,8 +126,9 @@ type api struct {
 	kyc              *kyc.Store
 	salary           *salary.Store
 	ledger           *ledger.Store
-	// idempotency stores the replay records behind manual money endpoints
-	// (spec §11). Money routes mount requireIdempotencyKey on top of it.
+	// idempotency stores the replay records behind manual money endpoints.
+	// The §11 money routes (wallet return, run now, pay-in, transfer retry)
+	// mount requireIdempotencyKey on top of it as they land.
 	idempotency             *idempotency.Store
 	jwtSecret               string
 	limiter                 *rateLimiter
