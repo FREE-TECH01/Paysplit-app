@@ -28,6 +28,10 @@ func (s stubDestinations) WalletInUse(ctx context.Context, userID, walletID stri
 	return s.inUse, s.err
 }
 
+func (s stubDestinations) BeneficiaryInUse(ctx context.Context, userID, beneficiaryID string) (bool, error) {
+	return s.inUse, s.err
+}
+
 // TestWalletDeleteBlockedByDestination reports destination_in_use while a
 // non-deleted Split Rule targets the Wallet, and deletes once it does not.
 func TestWalletDeleteBlockedByDestination(t *testing.T) {

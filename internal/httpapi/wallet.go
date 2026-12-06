@@ -20,6 +20,7 @@ import (
 // means no rule can target a Wallet yet, so deletion is never blocked on it.
 type destinationChecker interface {
 	WalletInUse(ctx context.Context, userID, walletID string) (bool, error)
+	BeneficiaryInUse(ctx context.Context, userID, beneficiaryID string) (bool, error)
 }
 
 func (a *api) walletRoutes(router chi.Router) {

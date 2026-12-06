@@ -20,7 +20,7 @@ import (
 // TestBeneficiaryDeleteBlockedByDestination reports destination_in_use while
 // a non-deleted Split Rule targets the Beneficiary, and deletes once it does
 // not. The real checker arrives with Split Rules (issue 10); this test drives
-// the guard through the store's injected checker.
+// the guard through the shared destinationChecker seam, like the wallet test.
 func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 	pool, _ := testutil.Postgres(t)
 	if _, err := pool.Exec(t.Context(),
@@ -37,6 +37,7 @@ func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 	api := &api{
 		logger:        slog.New(slog.NewJSONHandler(&strings.Builder{}, nil)),
 		beneficiaries: store,
+		destinations:  stubDestinations{inUse: true},
 	}
 	router := chi.NewRouter()
 	router.Delete("/beneficiaries/{id}", api.handleBeneficiaryDelete)
@@ -59,9 +60,6 @@ func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 		return recorder
 	}
 
-	store.SetInUseChecker(func(ctx context.Context, beneficiaryID string) (bool, error) {
-		return true, nil
-	})
 	blocked := del()
 	if blocked.Code != http.StatusConflict {
 		t.Fatalf("blocked delete status = %d, want 409; body = %s", blocked.Code, blocked.Body.String())
@@ -70,9 +68,8 @@ func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 		t.Errorf("blocked delete body = %s, want code %q", blocked.Body.String(), CodeDestinationInUse)
 	}
 
-	store.SetInUseChecker(func(ctx context.Context, beneficiaryID string) (bool, error) {
-		return false, nil
-	})
+	// With no rule targeting the Beneficiary, deletion succeeds.
+	api.destinations = stubDestinations{}
 	if allowed := del(); allowed.Code != http.StatusNoContent {
 		t.Errorf("unblocked delete status = %d, want 204; body = %s", allowed.Code, allowed.Body.String())
 	}

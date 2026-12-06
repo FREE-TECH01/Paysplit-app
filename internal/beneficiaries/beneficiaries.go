@@ -1,8 +1,8 @@
 // Package beneficiaries implements Beneficiaries: a User's payment
 // recipients. Account numbers are resolved through the PaymentProvider port,
 // stored encrypted with AES-256-GCM, and only ever surface masked (spec §7,
-// §17). Deletion is soft and blocked while a Split Rule targets the
-// Beneficiary.
+// §17). Deletion is soft; the Split Rule guard lives on the HTTP surface
+// (destinationChecker) because Split Rules are the sole claimant.
 package beneficiaries
 
 import (
@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
+	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -30,13 +33,14 @@ var (
 	ErrUnresolvedAccount = errors.New("beneficiaries: account could not be resolved")
 	// ErrUnknownBankCode reports a bank code absent from the provider bank list.
 	ErrUnknownBankCode = errors.New("beneficiaries: unknown bank code")
-	// ErrInUse reports a deletion blocked by a Split Rule targeting the
-	// Beneficiary (spec §7).
-	ErrInUse = errors.New("beneficiaries: a split rule still targets this beneficiary")
 )
 
 // IsValidation reports whether an error is a beneficiaries validation failure.
 func IsValidation(err error) bool { return errors.Is(err, ErrValidation) }
+
+// bankCacheTTL bounds how stale the provider bank list may get (spec §7:
+// "Cache the Paystack bank list").
+const bankCacheTTL = time.Hour
 
 // Status is the Beneficiary lifecycle: active or soft-deleted.
 type Status string
@@ -46,8 +50,9 @@ const (
 	StatusDeleted Status = "deleted"
 )
 
-// Beneficiary is one of a User's payment recipients. AccountNumber never
-// leaves this package; AccountNumberMasked is the display form.
+// Beneficiary is one of a User's payment recipients. The raw account number
+// never leaves this package and is never carried on the struct; only the
+// masked display form is.
 type Beneficiary struct {
 	ID                  string
 	UserID              string
@@ -56,7 +61,6 @@ type Beneficiary struct {
 	BankCode            string
 	BankName            string
 	AccountNumberMasked string
-	AccountNumberEnc    []byte
 	AccountName         string
 	Narration           string
 	Status              Status
@@ -71,12 +75,27 @@ type Input struct {
 	Narration     string
 }
 
+// fields is the resolved, validated form of an Input: everything Create and
+// Update need after the provider round trips.
+type fields struct {
+	Name          string
+	Category      string
+	BankCode      string
+	BankName      string
+	AccountName   string
+	AccountNumber string
+	Narration     string
+}
+
 // Store persists Beneficiaries and owns account-number encryption.
 type Store struct {
 	pool     *pgxpool.Pool
 	provider provider.PaymentProvider
 	cipher   *cipher.Box
-	inUse    func(ctx context.Context, beneficiaryID string) (bool, error)
+
+	banksMu sync.Mutex
+	banks   []provider.Bank
+	banksAt time.Time
 }
 
 // NewStore builds a Store. The payment provider resolves account names and
@@ -85,26 +104,10 @@ func NewStore(pool *pgxpool.Pool, payment provider.PaymentProvider, box *cipher.
 	return &Store{pool: pool, provider: payment, cipher: box}
 }
 
-// SetInUseChecker installs the guard that refuses deletion while a Split Rule
-// targets the Beneficiary. The checker arrives with Split Rules (issue 10);
-// until then nothing reports the Beneficiary in use.
-func (s *Store) SetInUseChecker(checker func(ctx context.Context, beneficiaryID string) (bool, error)) {
-	s.inUse = checker
-}
-
 // Create validates the bank code, resolves the account through the provider,
 // and stores the account number encrypted.
 func (s *Store) Create(ctx context.Context, userID string, input Input) (*Beneficiary, error) {
-	if strings.TrimSpace(input.Name) == "" || len(input.Name) > 100 {
-		return nil, fmt.Errorf("%w: name must be 1-100 characters", ErrValidation)
-	}
-	if strings.TrimSpace(input.AccountNumber) == "" {
-		return nil, fmt.Errorf("%w: account number is required", ErrValidation)
-	}
-	if err := validateBankCode(ctx, s.provider, input.BankCode); err != nil {
-		return nil, err
-	}
-	accountName, err := s.resolve(ctx, input.AccountNumber, input.BankCode)
+	resolved, err := s.prepare(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -112,47 +115,97 @@ func (s *Store) Create(ctx context.Context, userID string, input Input) (*Benefi
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: %w", err)
 	}
-	sealed, err := s.cipher.Seal([]byte(input.AccountNumber))
+	sealed, err := s.cipher.Seal([]byte(resolved.AccountNumber))
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: seal account number: %w", err)
-	}
-	bankName, err := bankNameFor(ctx, s.provider, input.BankCode)
-	if err != nil {
-		return nil, err
-	}
-
-	beneficiary := &Beneficiary{
-		ID:                  beneficiaryID,
-		UserID:              userID,
-		Name:                input.Name,
-		Category:            input.Category,
-		BankCode:            input.BankCode,
-		BankName:            bankName,
-		AccountNumberMasked: maskAccountNumber(input.AccountNumber),
-		AccountNumberEnc:    sealed,
-		AccountName:         accountName,
-		Narration:           input.Narration,
-		Status:              StatusActive,
 	}
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO beneficiaries
 		 (id, user_id, name, category, bank_code, bank_name, account_number_enc,
 		  account_number_masked, account_name, narration, status)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		beneficiary.ID, beneficiary.UserID, beneficiary.Name, beneficiary.Category,
-		beneficiary.BankCode, beneficiary.BankName, beneficiary.AccountNumberEnc,
-		beneficiary.AccountNumberMasked, beneficiary.AccountName, beneficiary.Narration,
-		string(beneficiary.Status))
+		beneficiaryID, userID, resolved.Name, resolved.Category,
+		resolved.BankCode, resolved.BankName, sealed,
+		kyc.MaskIdentifier(resolved.AccountNumber), resolved.AccountName, resolved.Narration,
+		string(StatusActive))
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: insert: %w", err)
 	}
-	return beneficiary, nil
+	return s.Get(ctx, userID, beneficiaryID)
+}
+
+// prepare validates the input and performs every provider round trip Create
+// and Update share: one bank-list lookup, one account resolution.
+func (s *Store) prepare(ctx context.Context, input Input) (*fields, error) {
+	if strings.TrimSpace(input.Name) == "" || len(input.Name) > 100 {
+		return nil, fmt.Errorf("%w: name must be 1-100 characters", ErrValidation)
+	}
+	if strings.TrimSpace(input.AccountNumber) == "" {
+		return nil, fmt.Errorf("%w: account number is required", ErrValidation)
+	}
+	bankName, err := s.bankName(ctx, input.BankCode)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := s.provider.ResolveAccount(ctx, provider.ResolveAccountRequest{
+		AccountNumber: input.AccountNumber,
+		BankCode:      input.BankCode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("beneficiaries: resolve account: %w", err)
+	}
+	if resolved.AccountName == "" {
+		return nil, ErrUnresolvedAccount
+	}
+	return &fields{
+		Name:          input.Name,
+		Category:      input.Category,
+		BankCode:      input.BankCode,
+		BankName:      bankName,
+		AccountName:   resolved.AccountName,
+		AccountNumber: input.AccountNumber,
+		Narration:     input.Narration,
+	}, nil
+}
+
+// bankName returns the provider bank name for a code, validating it against
+// the cached bank list (spec §7).
+func (s *Store) bankName(ctx context.Context, code string) (string, error) {
+	if strings.TrimSpace(code) == "" {
+		return "", fmt.Errorf("%w: bank code is required", ErrValidation)
+	}
+	banks, err := s.banksCached(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, bank := range banks {
+		if bank.Code == code {
+			return bank.Name, nil
+		}
+	}
+	return "", ErrUnknownBankCode
+}
+
+// banksCached returns the provider bank list, refetching at most once per TTL.
+func (s *Store) banksCached(ctx context.Context) ([]provider.Bank, error) {
+	s.banksMu.Lock()
+	defer s.banksMu.Unlock()
+	if s.banks != nil && time.Since(s.banksAt) < bankCacheTTL {
+		return s.banks, nil
+	}
+	banks, err := s.provider.ListBanks(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beneficiaries: list banks: %w", err)
+	}
+	s.banks = banks
+	s.banksAt = time.Now()
+	return s.banks, nil
 }
 
 // Get returns one Beneficiary the User owns, or ErrNotFound.
 func (s *Store) Get(ctx context.Context, userID, beneficiaryID string) (*Beneficiary, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, name, category, bank_code, bank_name, account_number_enc,
+		`SELECT id, user_id, name, category, bank_code, bank_name,
 		        account_number_masked, account_name, narration, status
 		 FROM beneficiaries
 		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
@@ -160,7 +213,7 @@ func (s *Store) Get(ctx context.Context, userID, beneficiaryID string) (*Benefic
 	beneficiary := &Beneficiary{}
 	var status string
 	err := row.Scan(&beneficiary.ID, &beneficiary.UserID, &beneficiary.Name, &beneficiary.Category,
-		&beneficiary.BankCode, &beneficiary.BankName, &beneficiary.AccountNumberEnc,
+		&beneficiary.BankCode, &beneficiary.BankName,
 		&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -172,62 +225,10 @@ func (s *Store) Get(ctx context.Context, userID, beneficiaryID string) (*Benefic
 	return beneficiary, nil
 }
 
-// resolve asks the provider to confirm the account name and normalizes
-// failure to ErrUnresolvedAccount.
-func (s *Store) resolve(ctx context.Context, accountNumber, bankCode string) (string, error) {
-	resolved, err := s.provider.ResolveAccount(ctx, provider.ResolveAccountRequest{
-		AccountNumber: accountNumber,
-		BankCode:      bankCode,
-	})
-	if err != nil {
-		return "", fmt.Errorf("beneficiaries: resolve account: %w", err)
-	}
-	if resolved.AccountName == "" {
-		return "", ErrUnresolvedAccount
-	}
-	return resolved.AccountName, nil
-}
-
-// validateBankCode checks the code against the provider's bank list.
-func validateBankCode(ctx context.Context, payment provider.PaymentProvider, code string) error {
-	if code == "" {
-		return fmt.Errorf("%w: bank code is required", ErrValidation)
-	}
-	bankName, err := bankNameFor(ctx, payment, code)
-	if err != nil {
-		return err
-	}
-	_ = bankName
-	return nil
-}
-
-// bankNameFor returns the provider bank name for a code, or ErrUnknownBankCode.
-func bankNameFor(ctx context.Context, payment provider.PaymentProvider, code string) (string, error) {
-	banks, err := payment.ListBanks(ctx)
-	if err != nil {
-		return "", fmt.Errorf("beneficiaries: list banks: %w", err)
-	}
-	for _, bank := range banks {
-		if bank.Code == code {
-			return bank.Name, nil
-		}
-	}
-	return "", ErrUnknownBankCode
-}
-
-// maskAccountNumber keeps only the last four digits, matching the KYC
-// identifier convention.
-func maskAccountNumber(accountNumber string) string {
-	if len(accountNumber) <= 4 {
-		return "****"
-	}
-	return "****" + accountNumber[len(accountNumber)-4:]
-}
-
 // List returns the User's active Beneficiaries, oldest first.
 func (s *Store) List(ctx context.Context, userID string) ([]*Beneficiary, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, name, category, bank_code, bank_name, account_number_enc,
+		`SELECT id, user_id, name, category, bank_code, bank_name,
 		        account_number_masked, account_name, narration, status
 		 FROM beneficiaries
 		 WHERE user_id = $1 AND status = 'active'
@@ -243,7 +244,7 @@ func (s *Store) List(ctx context.Context, userID string) ([]*Beneficiary, error)
 		beneficiary := &Beneficiary{}
 		var status string
 		if err := rows.Scan(&beneficiary.ID, &beneficiary.UserID, &beneficiary.Name, &beneficiary.Category,
-			&beneficiary.BankCode, &beneficiary.BankName, &beneficiary.AccountNumberEnc,
+			&beneficiary.BankCode, &beneficiary.BankName,
 			&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration, &status); err != nil {
 			return nil, fmt.Errorf("beneficiaries: scan: %w", err)
 		}
@@ -256,31 +257,41 @@ func (s *Store) List(ctx context.Context, userID string) ([]*Beneficiary, error)
 	return beneficiaries, nil
 }
 
-// Update re-resolves the account and replaces the Beneficiary's fields.
+// Update re-resolves the account and replaces the Beneficiary's fields. The
+// conditional UPDATE is the ownership and liveness guard: a row deleted or
+// taken between the read and the write yields ErrNotFound.
 func (s *Store) Update(ctx context.Context, userID, beneficiaryID string, input Input) (*Beneficiary, error) {
 	if _, err := s.Get(ctx, userID, beneficiaryID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(input.Name) == "" || len(input.Name) > 100 {
-		return nil, fmt.Errorf("%w: name must be 1-100 characters", ErrValidation)
-	}
+	// An update without a new account number re-resolves the stored one: the
+	// spec requires resolution on every update, and a partial PATCH should not
+	// force the client to resend the number.
 	if strings.TrimSpace(input.AccountNumber) == "" {
-		return nil, fmt.Errorf("%w: account number is required", ErrValidation)
+		var sealed []byte
+		err := s.pool.QueryRow(ctx,
+			`SELECT account_number_enc FROM beneficiaries
+			 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
+			beneficiaryID, userID).Scan(&sealed)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("beneficiaries: read account number: %w", err)
+		}
+		opened, err := s.cipher.Open(sealed)
+		if err != nil {
+			return nil, fmt.Errorf("beneficiaries: open account number: %w", err)
+		}
+		input.AccountNumber = string(opened)
 	}
-	if err := validateBankCode(ctx, s.provider, input.BankCode); err != nil {
-		return nil, err
-	}
-	accountName, err := s.resolve(ctx, input.AccountNumber, input.BankCode)
+	resolved, err := s.prepare(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := s.cipher.Seal([]byte(input.AccountNumber))
+	sealed, err := s.cipher.Seal([]byte(resolved.AccountNumber))
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: seal account number: %w", err)
-	}
-	bankName, err := bankNameFor(ctx, s.provider, input.BankCode)
-	if err != nil {
-		return nil, err
 	}
 
 	tag, err := s.pool.Exec(ctx,
@@ -289,8 +300,8 @@ func (s *Store) Update(ctx context.Context, userID, beneficiaryID string, input 
 		     account_number_enc = $7, account_number_masked = $8,
 		     account_name = $9, narration = $10, updated_at = now()
 		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
-		beneficiaryID, userID, input.Name, input.Category, input.BankCode, bankName,
-		sealed, maskAccountNumber(input.AccountNumber), accountName, input.Narration)
+		beneficiaryID, userID, resolved.Name, resolved.Category, resolved.BankCode, resolved.BankName,
+		sealed, kyc.MaskIdentifier(resolved.AccountNumber), resolved.AccountName, resolved.Narration)
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: update: %w", err)
 	}
@@ -300,17 +311,9 @@ func (s *Store) Update(ctx context.Context, userID, beneficiaryID string, input 
 	return s.Get(ctx, userID, beneficiaryID)
 }
 
-// Delete soft-deletes the Beneficiary, refusing while a Split Rule targets it.
+// Delete soft-deletes the Beneficiary. The Split Rule guard runs on the HTTP
+// surface (destinationChecker) before this is called.
 func (s *Store) Delete(ctx context.Context, userID, beneficiaryID string) error {
-	if s.inUse != nil {
-		inUse, err := s.inUse(ctx, beneficiaryID)
-		if err != nil {
-			return fmt.Errorf("beneficiaries: in-use check: %w", err)
-		}
-		if inUse {
-			return ErrInUse
-		}
-	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE beneficiaries SET status = 'deleted', updated_at = now()
 		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
@@ -329,8 +332,18 @@ func (s *Store) Lookup(ctx context.Context, accountNumber, bankCode string) (str
 	if strings.TrimSpace(accountNumber) == "" {
 		return "", fmt.Errorf("%w: account number is required", ErrValidation)
 	}
-	if err := validateBankCode(ctx, s.provider, bankCode); err != nil {
+	if _, err := s.bankName(ctx, bankCode); err != nil {
 		return "", err
 	}
-	return s.resolve(ctx, accountNumber, bankCode)
+	resolved, err := s.provider.ResolveAccount(ctx, provider.ResolveAccountRequest{
+		AccountNumber: accountNumber,
+		BankCode:      bankCode,
+	})
+	if err != nil {
+		return "", fmt.Errorf("beneficiaries: resolve account: %w", err)
+	}
+	if resolved.AccountName == "" {
+		return "", ErrUnresolvedAccount
+	}
+	return resolved.AccountName, nil
 }

@@ -55,6 +55,20 @@ func TestBeneficiaryHTTPFlow(t *testing.T) {
 		t.Errorf("update body = %s, leaks a raw account number", body)
 	}
 
+	// A partial PATCH keeps the fields it does not send (story 44).
+	status, body = s.patch(t, "/beneficiaries/"+id, `{"category":"bills"}`, access)
+	if status != http.StatusOK {
+		t.Fatalf("partial update status = %d, want 200; body = %s", status, body)
+	}
+	for _, want := range []string{`"name":"Chukwudi Obi"`, `"narration":"monthly support"`, `"bank_code":"002"`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("partial update body = %s, want it to keep %s", body, want)
+		}
+	}
+	if !strings.Contains(string(body), `"category":"bills"`) {
+		t.Errorf("partial update body = %s, want category bills", body)
+	}
+
 	status, body = s.post(t, "/beneficiaries/lookup", `{"account_number":"0123456789","bank_code":"001"}`, access)
 	if status != http.StatusOK {
 		t.Fatalf("lookup status = %d, want 200; body = %s", status, body)
@@ -72,6 +86,22 @@ func TestBeneficiaryHTTPFlow(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		t.Errorf("delete status = %d, want 204", response.StatusCode)
+	}
+}
+
+// TestUnverifiedUserCanConfigureBeneficiaries proves Beneficiaries are
+// configurable before verification (story 20).
+func TestUnverifiedUserCanConfigureBeneficiaries(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+
+	status, body := s.post(t, "/beneficiaries",
+		`{"name":"Chukwudi","bank_code":"001","account_number":"0123456789"}`, access)
+	if status != http.StatusCreated {
+		t.Fatalf("unverified create status = %d, want 201; body = %s", status, body)
+	}
+	if strings.Contains(string(body), "0123456789") {
+		t.Errorf("unverified create body = %s, leaks the raw account number", body)
 	}
 }
 

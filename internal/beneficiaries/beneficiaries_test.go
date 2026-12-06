@@ -182,7 +182,7 @@ func TestBeneficiaryListReturnsOnlyOwnedActive(t *testing.T) {
 }
 
 func TestBeneficiaryUpdateReResolvesAccount(t *testing.T) {
-	store, userID, _ := newStore(t)
+	store, userID, pool := newStore(t)
 	created, err := store.Create(t.Context(), userID, beneficiaries.Input{
 		Name: "Chukwudi", BankCode: "001", AccountNumber: "0123456789",
 	})
@@ -211,11 +211,16 @@ func TestBeneficiaryUpdateReResolvesAccount(t *testing.T) {
 	}
 
 	// The stored ciphertext no longer opens under the old number.
-	fetched, err := store.Get(t.Context(), userID, created.ID)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
+	var sealed []byte
+	if err := pool.QueryRow(t.Context(),
+		`SELECT account_number_enc FROM beneficiaries WHERE id = $1`, created.ID).Scan(&sealed); err != nil {
+		t.Fatalf("read stored ciphertext: %v", err)
 	}
-	opened, err := testCipher().Open(fetched.AccountNumberEnc)
+	box, err := cipher.New(make([]byte, 32))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	opened, err := box.Open(sealed)
 	if err != nil {
 		t.Fatalf("Open() stored ciphertext: %v", err)
 	}
@@ -224,15 +229,7 @@ func TestBeneficiaryUpdateReResolvesAccount(t *testing.T) {
 	}
 }
 
-func testCipher() *cipher.Box {
-	box, err := cipher.New(make([]byte, 32))
-	if err != nil {
-		panic(err)
-	}
-	return box
-}
-
-func TestBeneficiaryDeleteIsSoftAndBlocksWhileInUse(t *testing.T) {
+func TestBeneficiaryDeleteIsSoft(t *testing.T) {
 	store, userID, pool := newStore(t)
 	created, err := store.Create(t.Context(), userID, beneficiaries.Input{
 		Name: "Chukwudi", BankCode: "001", AccountNumber: "0123456789",
@@ -241,18 +238,8 @@ func TestBeneficiaryDeleteIsSoftAndBlocksWhileInUse(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 
-	// With a rule targeting the Beneficiary, deletion is refused.
-	store.SetInUseChecker(func(ctx context.Context, beneficiaryID string) (bool, error) {
-		return true, nil
-	})
-	if err := store.Delete(t.Context(), userID, created.ID); !errors.Is(err, beneficiaries.ErrInUse) {
-		t.Fatalf("Delete() error = %v, want ErrInUse", err)
-	}
-
-	// With nothing targeting it, deletion is soft: the row survives, marked deleted.
-	store.SetInUseChecker(func(ctx context.Context, beneficiaryID string) (bool, error) {
-		return false, nil
-	})
+	// Deletion is soft: the row survives, marked deleted. (The Split Rule
+	// guard runs on the HTTP surface; see beneficiaries_internal_test.go.)
 	if err := store.Delete(t.Context(), userID, created.ID); err != nil {
 		t.Fatalf("Delete() error = %v", err)
 	}
