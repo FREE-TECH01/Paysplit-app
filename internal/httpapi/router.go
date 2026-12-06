@@ -20,6 +20,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
@@ -88,6 +89,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		}
 		api.beneficiaries = beneficiaries.NewStore(deps.Pool, deps.PaymentProvider, box)
 		api.splitrules = splitrules.NewStore(deps.Pool)
+		api.splitexecutions = splitexecutions.NewStore(deps.Pool)
 		// Split Rules are the real Split Rule claims on Wallets and
 		// Beneficiaries; the delete guards consult them (issues 08, 09).
 		api.destinations = api.splitrules
@@ -159,6 +161,9 @@ type api struct {
 	wallets       *wallets.Store
 	beneficiaries *beneficiaries.Store
 	splitrules    *splitrules.Store
+	// splitexecutions runs the Split Engine against confirmed Salary
+	// Payments (issue 11).
+	splitexecutions *splitexecutions.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations            destinationChecker

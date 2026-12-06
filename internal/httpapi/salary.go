@@ -13,6 +13,7 @@ import (
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
 )
 
 func (a *api) salaryRoutes(router chi.Router) {
@@ -201,6 +202,18 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		WriteError(w, r, a.logger, Internal(err))
 		return
+	}
+	// A confirmed Salary Payment triggers exactly one automatic Split
+	// Execution (spec §8, story 54). No active rules is the quiet path:
+	// the full amount simply remains Remaining Salary (story 55).
+	if a.splitexecutions != nil {
+		if _, err := a.splitexecutions.ExecuteAutomatic(r.Context(), receipt.ID); err != nil {
+			if !errors.Is(err, splitexecutions.ErrNoActiveRules) &&
+				!errors.Is(err, splitexecutions.ErrAlreadyExecuted) {
+				WriteError(w, r, a.logger, Internal(err))
+				return
+			}
+		}
 	}
 	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": receipt.ID})
 }

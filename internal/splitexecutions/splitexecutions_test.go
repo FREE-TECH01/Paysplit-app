@@ -1,0 +1,345 @@
+// Package splitexecutions_test verifies Split Execution through its public
+// interface: ExecuteAutomatic against a real Postgres schema (issue 11).
+package splitexecutions_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
+	"github.com/FREE-TECH01/Paysplit-app/internal/testutil"
+)
+
+const userID = "u_ada"
+
+func newStore(t *testing.T) (*splitexecutions.Store, *pgxpool.Pool) {
+	t.Helper()
+	pool, _ := testutil.Postgres(t)
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, first_name, last_name, email, password_hash)
+		 VALUES ($1, 'Ada', 'L', 'ada@example.com', 'hash')`, userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	return splitexecutions.NewStore(pool), pool
+}
+
+// seedPayment inserts a confirmed Salary Payment of the given amount, with
+// the full amount still remaining.
+func seedPayment(t *testing.T, pool *pgxpool.Pool, id string, amountMinor int64) string {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO salary_payments
+		 (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, occurred_at)
+		 VALUES ($1, $2, 'paystack', $1, '2026-01', $3, 0, $3, now())`,
+		id, userID, amountMinor); err != nil {
+		t.Fatalf("seed salary payment: %v", err)
+	}
+	return id
+}
+
+func seedWallet(t *testing.T, pool *pgxpool.Pool, id string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO wallets (id, user_id, name) VALUES ($1, $2, $3)`, id, userID, "Wallet "+id); err != nil {
+		t.Fatalf("seed wallet: %v", err)
+	}
+}
+
+// seedRule activates a Split Rule and returns its ID.
+func seedRule(t *testing.T, pool *pgxpool.Pool, input splitRuleSeed) string {
+	t.Helper()
+	ruleID := input.name + "_rule"
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO split_rules
+		 (id, user_id, name, destination_type, destination_id, method,
+		  amount_minor, basis_points, priority, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')`,
+		ruleID, userID, input.name, input.destinationType, input.destinationID,
+		input.method, input.fixedMinor, input.basisPoints, input.priority); err != nil {
+		t.Fatalf("seed split rule: %v", err)
+	}
+	return ruleID
+}
+
+type splitRuleSeed struct {
+	name            string
+	destinationType string
+	destinationID   string
+	method          string
+	fixedMinor      *int64
+	basisPoints     *int
+	priority        int
+}
+
+// TestExecuteAutomaticWithNoActiveRules covers story 55: no active Split
+// Rules means no Split Execution and the full amount remains Remaining
+// Salary.
+func TestExecuteAutomaticWithNoActiveRules(t *testing.T) {
+	store, pool := newStore(t)
+	paymentID := seedPayment(t, pool, "sp_none", 100000)
+
+	_, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if !errors.Is(err, splitexecutions.ErrNoActiveRules) {
+		t.Fatalf("ExecuteAutomatic() error = %v, want ErrNoActiveRules", err)
+	}
+}
+
+func ptr64(v int64) *int64 { return &v }
+func ptrInt(v int) *int    { return &v }
+
+// TestExecuteAutomaticWalletFixedAllocation covers stories 56 and 34: a
+// fixed wallet rule allocates, posts the internal Ledger move, and the
+// Salary Payment's remaining amount is decremented (spec §8).
+func TestExecuteAutomaticWalletFixedAllocation(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_rent")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Rent", destinationType: "wallet", destinationID: "w_rent",
+		method: "fixed", fixedMinor: ptr64(50000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_wallet_fixed", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusSuccessful {
+		t.Errorf("status = %q, want successful", execution.Status)
+	}
+	if len(execution.Allocations) != 1 {
+		t.Fatalf("allocations = %d, want 1", len(execution.Allocations))
+	}
+	alloc := execution.Allocations[0]
+	if alloc.Status != splitexecutions.AllocationSuccess {
+		t.Errorf("allocation status = %q, want success", alloc.Status)
+	}
+	if alloc.RequestedAmountMinor != 50000 || alloc.AllocatedAmountMinor != 50000 {
+		t.Errorf("allocation amounts = %d/%d, want 50000/50000", alloc.RequestedAmountMinor, alloc.AllocatedAmountMinor)
+	}
+
+	// The internal Ledger move credits the Wallet (spec §9 posting rules).
+	ledgerStore := ledger.NewStore(pool)
+	balance, err := ledgerStore.Balance(t.Context(), "WALLET:w_rent")
+	if err != nil {
+		t.Fatalf("wallet balance: %v", err)
+	}
+	if balance != 50000 {
+		t.Errorf("wallet balance = %d, want 50000", balance)
+	}
+
+	// The Salary Payment reconciles: allocated plus remaining equals amount.
+	var allocated, remaining int64
+	if err := pool.QueryRow(t.Context(),
+		`SELECT allocated_minor, remaining_minor FROM salary_payments WHERE id = $1`,
+		paymentID).Scan(&allocated, &remaining); err != nil {
+		t.Fatalf("read payment: %v", err)
+	}
+	if allocated != 50000 || remaining != 50000 {
+		t.Errorf("payment allocated/remaining = %d/%d, want 50000/50000", allocated, remaining)
+	}
+}
+
+// TestExecuteAutomaticPercentageFloorsToKobo covers story 47 and ADR 0002:
+// allocation is floor(amount * bps / 10000) with no floats, and the base is
+// the Salary Payment amount, not the remaining amount.
+func TestExecuteAutomaticPercentageFloorsToKobo(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_a")
+	seedWallet(t, pool, "w_b")
+	// 33.33% floors to 33330 kobo on a 100000 kobo payment; the odd kobo
+	// stays in the Salary Account.
+	seedRule(t, pool, splitRuleSeed{
+		name: "Third A", destinationType: "wallet", destinationID: "w_a",
+		method: "percentage", basisPoints: ptrInt(3333), priority: 1,
+	})
+	seedRule(t, pool, splitRuleSeed{
+		name: "Third B", destinationType: "wallet", destinationID: "w_b",
+		method: "percentage", basisPoints: ptrInt(3333), priority: 2,
+	})
+	paymentID := seedPayment(t, pool, "sp_floor", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusSuccessful {
+		t.Errorf("status = %q, want successful", execution.Status)
+	}
+	for _, alloc := range execution.Allocations {
+		if alloc.AllocatedAmountMinor != 33330 {
+			t.Errorf("%s allocated = %d, want 33330 (floored)", alloc.RuleName, alloc.AllocatedAmountMinor)
+		}
+	}
+	var remaining int64
+	if err := pool.QueryRow(t.Context(),
+		`SELECT remaining_minor FROM salary_payments WHERE id = $1`, paymentID).Scan(&remaining); err != nil {
+		t.Fatalf("read payment: %v", err)
+	}
+	if remaining != 100000-66660 {
+		t.Errorf("remaining = %d, want %d (leftover kobo stays)", remaining, 100000-66660)
+	}
+}
+
+// TestExecuteAutomaticSkipsUnfundedRules covers stories 57 and 61: fixed
+// rules that cannot be fully funded are skipped whole, zero-amount rules are
+// skipped, and an all-skipped execution is failed with insufficient_funds.
+func TestExecuteAutomaticSkipsUnfundedRules(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_big")
+	seedWallet(t, pool, "w_tiny")
+	// A fixed rule larger than the payment, then a percentage that floors to
+	// zero on a 1 kobo payment.
+	seedRule(t, pool, splitRuleSeed{
+		name: "Big rent", destinationType: "wallet", destinationID: "w_big",
+		method: "fixed", fixedMinor: ptr64(200000), priority: 1,
+	})
+	seedRule(t, pool, splitRuleSeed{
+		name: "Dust", destinationType: "wallet", destinationID: "w_tiny",
+		method: "percentage", basisPoints: ptrInt(50), priority: 2,
+	})
+	paymentID := seedPayment(t, pool, "sp_poor", 1)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusFailed {
+		t.Errorf("status = %q, want failed", execution.Status)
+	}
+	if execution.FailureReason != "insufficient_funds" {
+		t.Errorf("failure reason = %q, want insufficient_funds", execution.FailureReason)
+	}
+	reasons := map[string]string{}
+	for _, alloc := range execution.Allocations {
+		reasons[alloc.RuleName] = alloc.SkipReason
+	}
+	if reasons["Big rent"] != "insufficient_funds" {
+		t.Errorf("Big rent skip = %q, want insufficient_funds", reasons["Big rent"])
+	}
+	if reasons["Dust"] != "zero_amount" {
+		t.Errorf("Dust skip = %q, want zero_amount", reasons["Dust"])
+	}
+}
+
+// TestExecuteAutomaticPartialSuccess covers story 60: some rules funded and
+// some skipped reports partially_completed.
+func TestExecuteAutomaticPartialSuccess(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_rent")
+	seedWallet(t, pool, "w_savings")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Rent", destinationType: "wallet", destinationID: "w_rent",
+		method: "fixed", fixedMinor: ptr64(60000), priority: 1,
+	})
+	seedRule(t, pool, splitRuleSeed{
+		name: "Savings", destinationType: "wallet", destinationID: "w_savings",
+		method: "fixed", fixedMinor: ptr64(60000), priority: 2,
+	})
+	paymentID := seedPayment(t, pool, "sp_partial", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusPartiallyCompleted {
+		t.Errorf("status = %q, want partially_completed", execution.Status)
+	}
+}
+
+// TestExecuteAutomaticOrderingIsDeterministic covers story 48: rules run in
+// priority, creation-time, ID order, so the same inputs always produce the
+// same allocations.
+func TestExecuteAutomaticOrderingIsDeterministic(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_low")
+	seedWallet(t, pool, "w_high")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Low priority", destinationType: "wallet", destinationID: "w_low",
+		method: "fixed", fixedMinor: ptr64(90000), priority: 5,
+	})
+	seedRule(t, pool, splitRuleSeed{
+		name: "High priority", destinationType: "wallet", destinationID: "w_high",
+		method: "fixed", fixedMinor: ptr64(90000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_order", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if len(execution.Allocations) != 2 {
+		t.Fatalf("allocations = %d, want 2", len(execution.Allocations))
+	}
+	// The priority-1 rule is funded first; the priority-5 rule is skipped
+	// because only 10000 kobo remain.
+	if execution.Allocations[0].RuleName != "High priority" || execution.Allocations[0].Status != splitexecutions.AllocationSuccess {
+		t.Errorf("first allocation = %s/%s, want High priority/success", execution.Allocations[0].RuleName, execution.Allocations[0].Status)
+	}
+	if execution.Allocations[1].RuleName != "Low priority" || execution.Allocations[1].SkipReason != "insufficient_funds" {
+		t.Errorf("second allocation = %s/%s, want Low priority/insufficient_funds", execution.Allocations[1].RuleName, execution.Allocations[1].SkipReason)
+	}
+}
+
+// TestExecuteAutomaticBeneficiaryTransferIntent covers stories 58 and 60:
+// a Beneficiary Allocation creates the Transfer intent from SALARY_ACCOUNT
+// to TRANSFERS_PAYABLE, and the execution is pending while it is in flight.
+func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
+	store, pool := newStore(t)
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO beneficiaries (id, user_id, name, bank_code, account_number_enc, account_number_masked)
+		 VALUES ('ben_1', $1, 'Ben', '058B', '\x00', '***0000')`, userID); err != nil {
+		t.Fatalf("seed beneficiary: %v", err)
+	}
+	seedRule(t, pool, splitRuleSeed{
+		name: "Send", destinationType: "beneficiary", destinationID: "ben_1",
+		method: "fixed", fixedMinor: ptr64(40000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_transfer", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if execution.Status != splitexecutions.StatusPending {
+		t.Errorf("status = %q, want pending", execution.Status)
+	}
+	alloc := execution.Allocations[0]
+	if alloc.Status != splitexecutions.AllocationPending || alloc.TransferID == "" {
+		t.Errorf("allocation = %s transfer %q, want pending with a Transfer intent", alloc.Status, alloc.TransferID)
+	}
+
+	// The Transfer intent debits the Salary Account and credits
+	// TRANSFERS_PAYABLE (spec §9).
+	ledgerStore := ledger.NewStore(pool)
+	balance, err := ledgerStore.Balance(t.Context(), splitexecutions.TransfersPayableAccount)
+	if err != nil {
+		t.Fatalf("transfers payable balance: %v", err)
+	}
+	if balance != 40000 {
+		t.Errorf("TRANSFERS_PAYABLE balance = %d, want 40000", balance)
+	}
+}
+
+// TestExecuteAutomaticOncePerPayment covers story 54: a second automatic
+// execution for the same Salary Payment is refused by the unique constraint.
+func TestExecuteAutomaticOncePerPayment(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_rent")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Rent", destinationType: "wallet", destinationID: "w_rent",
+		method: "fixed", fixedMinor: ptr64(10000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_once", 100000)
+
+	if _, err := store.ExecuteAutomatic(t.Context(), paymentID); err != nil {
+		t.Fatalf("first ExecuteAutomatic() error = %v", err)
+	}
+	_, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if !errors.Is(err, splitexecutions.ErrAlreadyExecuted) {
+		t.Fatalf("second ExecuteAutomatic() error = %v, want ErrAlreadyExecuted", err)
+	}
+}
