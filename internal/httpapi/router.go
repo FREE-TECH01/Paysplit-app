@@ -20,6 +20,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
 
@@ -86,6 +87,10 @@ func New(deps Dependencies) (http.Handler, error) {
 			return nil, fmt.Errorf("httpapi: encryption key: %w", err)
 		}
 		api.beneficiaries = beneficiaries.NewStore(deps.Pool, deps.PaymentProvider, box)
+		api.splitrules = splitrules.NewStore(deps.Pool)
+		// Split Rules are the real Split Rule claims on Wallets and
+		// Beneficiaries; the delete guards consult them (issues 08, 09).
+		api.destinations = api.splitrules
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
@@ -132,6 +137,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.beneficiaries != nil {
 		api.beneficiaryRoutes(router)
 	}
+	if api.splitrules != nil {
+		api.splitRuleRoutes(router)
+	}
 
 	return router, nil
 }
@@ -150,8 +158,9 @@ type api struct {
 	idempotency   *idempotency.Store
 	wallets       *wallets.Store
 	beneficiaries *beneficiaries.Store
+	splitrules    *splitrules.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
-	// It is nil until Split Rules land (issue 10).
+	// The splitrules store implements it.
 	destinations            destinationChecker
 	jwtSecret               string
 	limiter                 *rateLimiter

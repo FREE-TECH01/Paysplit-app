@@ -29,6 +29,9 @@ const (
 	CodeDestinationInUse = "destination_in_use"
 	// CodeInsufficientFunds reports a movement larger than the derived balance.
 	CodeInsufficientFunds = "insufficient_funds"
+	// CodeOverAllocated reports a Split Rule activation whose active percentage
+	// rules would sum above 100% (spec §7).
+	CodeOverAllocated = "over_allocated"
 )
 
 // APIError is an error with an HTTP status, a stable code, and a message safe
@@ -95,6 +98,10 @@ func DestinationInUse(message string) *APIError {
 
 func InsufficientFunds(message string) *APIError {
 	return newAPIError(http.StatusUnprocessableEntity, CodeInsufficientFunds, message, nil)
+}
+
+func OverAllocated(message string) *APIError {
+	return newAPIError(http.StatusUnprocessableEntity, CodeOverAllocated, message, nil)
 }
 
 func RateLimited(message string) *APIError {
