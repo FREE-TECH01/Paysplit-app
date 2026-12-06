@@ -140,6 +140,41 @@ func TestSplitRuleHTTPFlow(t *testing.T) {
 	}
 }
 
+// TestSplitRuleHTTPValidationCodes covers the stable error codes and the
+// Destination ownership check (spec §7, §16).
+func TestSplitRuleHTTPValidationCodes(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.verifiedKYCAccess(t, "ada@example.com")
+
+	walletID := createWallet(t, s, access, "Rent")
+	status, body := s.post(t, "/split-rules",
+		`{"name":"Rent split","wallet_id":"`+walletID+`","fixed_minor":5000,"priority":1}`, access)
+	if status != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201; body = %s", status, body)
+	}
+	id := splitRuleID(t, body)
+
+	// A duplicate Destination carries the stable rule_exists code (§16).
+	status, body = s.post(t, "/split-rules",
+		`{"name":"Rent split 2","wallet_id":"`+walletID+`","fixed_minor":3000,"priority":2}`, access)
+	if status != http.StatusConflict || !strings.Contains(string(body), "rule_exists") {
+		t.Errorf("duplicate destination status = %d, body = %s; want 409 rule_exists", status, body)
+	}
+
+	// PATCH carrying both methods is rejected, not silently ignored (§7).
+	status, _ = s.patch(t, "/split-rules/"+id, `{"fixed_minor":100,"basis_points":100}`, access)
+	if status != http.StatusUnprocessableEntity {
+		t.Errorf("patch both methods status = %d, want 422", status)
+	}
+
+	// A Destination that does not exist or is not owned is rejected (§7).
+	status, _ = s.post(t, "/split-rules",
+		`{"name":"Ghost","wallet_id":"w_ghost","fixed_minor":100,"priority":1}`, access)
+	if status != http.StatusUnprocessableEntity {
+		t.Errorf("unowned destination status = %d, want 422", status)
+	}
+}
+
 // TestSplitRuleActivationPercentageCap covers over_allocated and the fixed-
 // rule warning through HTTP.
 func TestSplitRuleActivationPercentageCap(t *testing.T) {

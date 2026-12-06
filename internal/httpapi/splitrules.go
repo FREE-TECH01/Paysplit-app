@@ -21,7 +21,7 @@ func (a *api) splitRuleRoutes(router chi.Router) {
 		r.Patch("/{id}", a.handleSplitRuleUpdate)
 		r.Delete("/{id}", a.handleSplitRuleDelete)
 		r.With(a.requireVerified).Post("/{id}/activate", a.handleSplitRuleActivate)
-		r.With(a.requireVerified).Post("/{id}/pause", a.handleSplitRulePause)
+		r.Post("/{id}/pause", a.handleSplitRulePause)
 		r.With(a.requireVerified).Post("/{id}/resume", a.handleSplitRuleResume)
 	})
 }
@@ -125,10 +125,13 @@ func (a *api) handleSplitRuleUpdate(w http.ResponseWriter, r *http.Request) {
 		input.Priority = *req.Priority
 	}
 	switch {
-	case req.FixedMinor != nil && req.BasisPoints == nil:
+	case req.FixedMinor != nil && req.BasisPoints != nil:
+		WriteError(w, r, a.logger, Validation("A split rule uses exactly one method: fixed or percentage."))
+		return
+	case req.FixedMinor != nil:
 		input.FixedMinor = *req.FixedMinor
 		input.BasisPoints = 0
-	case req.BasisPoints != nil && req.FixedMinor == nil:
+	case req.BasisPoints != nil:
 		input.FixedMinor = 0
 		input.BasisPoints = *req.BasisPoints
 	}
@@ -197,8 +200,8 @@ func (a *api) pauseSplitRule(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"split_rule": splitRulePayload(rule)})
 }
 
-func destinationID(rule *splitrules.Rule, destinationType string) string {
-	if string(rule.DestinationType) == destinationType {
+func destinationID(rule *splitrules.Rule, destinationType splitrules.DestinationType) string {
+	if rule.DestinationType == destinationType {
 		return rule.DestinationID
 	}
 	return ""
@@ -241,7 +244,9 @@ func writeSplitRuleError(w http.ResponseWriter, r *http.Request, logger *slog.Lo
 	case errors.Is(err, splitrules.ErrNotFound):
 		WriteError(w, r, logger, NotFound("The split rule was not found."))
 	case errors.Is(err, splitrules.ErrDestinationTaken):
-		WriteError(w, r, logger, Conflict("A split rule already targets this destination."))
+		WriteError(w, r, logger, RuleExists("A split rule already targets this destination."))
+	case errors.Is(err, splitrules.ErrDestinationUnavailable):
+		WriteError(w, r, logger, Validation("The destination does not exist or is not available."))
 	case errors.Is(err, splitrules.ErrOverAllocated):
 		WriteError(w, r, logger, OverAllocated("Active percentage splits would exceed 100% of the salary payment."))
 	case errors.Is(err, splitrules.ErrInvalidTransition):

@@ -32,6 +32,9 @@ const (
 	// CodeOverAllocated reports a Split Rule activation whose active percentage
 	// rules would sum above 100% (spec §7).
 	CodeOverAllocated = "over_allocated"
+	// CodeRuleExists reports a second non-deleted Split Rule for one
+	// Destination (spec §16).
+	CodeRuleExists = "rule_exists"
 )
 
 // APIError is an error with an HTTP status, a stable code, and a message safe
@@ -102,6 +105,10 @@ func InsufficientFunds(message string) *APIError {
 
 func OverAllocated(message string) *APIError {
 	return newAPIError(http.StatusUnprocessableEntity, CodeOverAllocated, message, nil)
+}
+
+func RuleExists(message string) *APIError {
+	return newAPIError(http.StatusConflict, CodeRuleExists, message, nil)
 }
 
 func RateLimited(message string) *APIError {

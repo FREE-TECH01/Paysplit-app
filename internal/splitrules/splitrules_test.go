@@ -19,7 +19,91 @@ func newStore(t *testing.T) (*splitrules.Store, string) {
 		 VALUES ('u_ada', 'Ada', 'L', 'ada@example.com', 'hash')`); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
+	// Split Rules must target a real, owned Destination (spec §7), so the
+	// fixtures seed the wallets and beneficiary the tests use.
+	for _, id := range []string{"w_1", "w_low", "w_high", "w_high2", "w_half", "w_other", "w_rent", "w_third"} {
+		if _, err := pool.Exec(t.Context(),
+			`INSERT INTO wallets (id, user_id, name) VALUES ($1, 'u_ada', $2)`, id, "Wallet "+id); err != nil {
+			t.Fatalf("seed wallet: %v", err)
+		}
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO beneficiaries (id, user_id, name, bank_code, account_number_enc, account_number_masked)
+		 VALUES ('ben_1', 'u_ada', 'Ben', '058B', '\x00', '***0000')`); err != nil {
+		t.Fatalf("seed beneficiary: %v", err)
+	}
 	return splitrules.NewStore(pool), "u_ada"
+}
+
+func TestSplitRuleDestinationMustBeOwned(t *testing.T) {
+	store, userID := newStore(t)
+
+	_, err := store.Create(t.Context(), userID, splitrules.Input{
+		Name: "Rent", WalletID: "w_missing", Priority: 1, FixedMinor: 5000,
+	})
+	if !errors.Is(err, splitrules.ErrDestinationUnavailable) {
+		t.Errorf("Create(nonexistent wallet) error = %v, want ErrDestinationUnavailable", err)
+	}
+
+	// A wallet owned by another User is not a valid Destination.
+	pool, _ := testutil.Postgres(t)
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, first_name, last_name, email, password_hash)
+		 VALUES ('u_eve', 'Eve', 'M', 'eve@example.com', 'hash')`); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO wallets (id, user_id, name) VALUES ('w_eve', 'u_eve', 'Eve Wallet')`); err != nil {
+		t.Fatalf("seed wallet: %v", err)
+	}
+	_, err = store.Create(t.Context(), userID, splitrules.Input{
+		Name: "Rent", WalletID: "w_eve", Priority: 1, FixedMinor: 5000,
+	})
+	if !errors.Is(err, splitrules.ErrDestinationUnavailable) {
+		t.Errorf("Create(other user's wallet) error = %v, want ErrDestinationUnavailable", err)
+	}
+}
+
+func TestSplitRuleUpdateActiveRechecksCap(t *testing.T) {
+	store, userID := newStore(t)
+
+	half, err := store.Create(t.Context(), userID, splitrules.Input{
+		Name: "Half", WalletID: "w_half", Priority: 1, BasisPoints: 5000,
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	other, err := store.Create(t.Context(), userID, splitrules.Input{
+		Name: "Other half", WalletID: "w_other", Priority: 2, BasisPoints: 5000,
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if _, err := store.Activate(t.Context(), userID, half.ID); err != nil {
+		t.Fatalf("Activate() error = %v", err)
+	}
+	if _, err := store.Activate(t.Context(), userID, other.ID); err != nil {
+		t.Fatalf("Activate() error = %v", err)
+	}
+
+	// Raising an active percentage rule past 100% is rejected (spec §7).
+	_, err = store.Update(t.Context(), userID, half.ID, splitrules.Input{
+		Name: "Half", WalletID: "w_half", Priority: 1, BasisPoints: 6000,
+	})
+	if !errors.Is(err, splitrules.ErrOverAllocated) {
+		t.Errorf("Update(active over cap) error = %v, want ErrOverAllocated", err)
+	}
+
+	// Lowering it stays within the cap.
+	updated, err := store.Update(t.Context(), userID, half.ID, splitrules.Input{
+		Name: "Half", WalletID: "w_half", Priority: 1, BasisPoints: 4000,
+	})
+	if err != nil {
+		t.Fatalf("Update(active under cap) error = %v", err)
+	}
+	if updated.BasisPoints != 4000 {
+		t.Errorf("Update() basis points = %d, want 4000", updated.BasisPoints)
+	}
 }
 
 func TestSplitRuleCreateValidatesDestinationAndMethod(t *testing.T) {

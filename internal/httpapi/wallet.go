@@ -16,7 +16,7 @@ import (
 )
 
 // destinationChecker reports whether a Destination is claimed by a non-deleted
-// Split Rule. It stays nil until Split Rules land (issue 10); a nil checker
+// Split Rule. The splitrules store implements it (issue 10); a nil checker
 // means no rule can target a Wallet yet, so deletion is never blocked on it.
 type destinationChecker interface {
 	WalletInUse(ctx context.Context, userID, walletID string) (bool, error)
