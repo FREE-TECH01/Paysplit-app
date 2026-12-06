@@ -368,3 +368,256 @@ func TestExecuteAutomaticAllZeroAmountReportsZeroAmount(t *testing.T) {
 		t.Errorf("failure reason = %q, want zero_amount", execution.FailureReason)
 	}
 }
+
+// --- Run Now (issue 13) -----------------------------------------------------
+
+// seedPaymentAt inserts a confirmed Salary Payment with an explicit
+// creation time, so "oldest" is deterministic in tests.
+func seedPaymentAt(t *testing.T, pool *pgxpool.Pool, id string, amountMinor int64, createdAt string) string {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO salary_payments
+		 (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, occurred_at, created_at)
+		 VALUES ($1, $2, 'paystack', $1, '2026-01', $3, 0, $3, $4::timestamptz, $4::timestamptz)`,
+		id, userID, amountMinor, createdAt); err != nil {
+		t.Fatalf("seed salary payment: %v", err)
+	}
+	return id
+}
+
+// TestRunNowSelectsOldestPaymentWithFunds covers stories 62 and 63: Run Now
+// runs against the oldest Salary Payment that still has Remaining Salary,
+// even when a newer payment also has funds.
+func TestRunNowSelectsOldestPaymentWithFunds(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_savings")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Savings", destinationType: "wallet", destinationID: "w_savings",
+		method: "fixed", fixedMinor: ptr64(30000), priority: 1,
+	})
+	// The newest payment has funds, but the oldest one is fully spent.
+	seedPaymentAt(t, pool, "sp_old", 100000, "2026-01-01T00:00:00Z")
+	if _, err := pool.Exec(t.Context(),
+		`UPDATE salary_payments SET allocated_minor = 100000, remaining_minor = 0 WHERE id = 'sp_old'`); err != nil {
+		t.Fatalf("spend old payment: %v", err)
+	}
+	seedPaymentAt(t, pool, "sp_new", 50000, "2026-02-01T00:00:00Z")
+
+	execution, err := store.RunNow(t.Context(), userID)
+	if err != nil {
+		t.Fatalf("RunNow() error = %v", err)
+	}
+	if execution.SalaryPaymentID != "sp_new" {
+		t.Errorf("payment = %q, want sp_new (oldest with remaining funds)", execution.SalaryPaymentID)
+	}
+	if execution.Trigger != "manual" {
+		t.Errorf("trigger = %q, want manual", execution.Trigger)
+	}
+	if len(execution.Allocations) != 1 {
+		t.Fatalf("allocations = %d, want 1", len(execution.Allocations))
+	}
+	if execution.Allocations[0].AllocatedAmountMinor != 30000 {
+		t.Errorf("allocated = %d, want 30000", execution.Allocations[0].AllocatedAmountMinor)
+	}
+}
+
+// TestRunNowReturnsNoAvailableFunds covers story 66: a User with no
+// remaining funds gets the sentinel the endpoint maps to
+// 409 no_available_funds, and no execution is created.
+func TestRunNowReturnsNoAvailableFunds(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_x")
+	seedRule(t, pool, splitRuleSeed{
+		name: "X", destinationType: "wallet", destinationID: "w_x",
+		method: "fixed", fixedMinor: ptr64(10000), priority: 1,
+	})
+	seedPayment(t, pool, "sp_spent", 100000)
+	if _, err := pool.Exec(t.Context(),
+		`UPDATE salary_payments SET allocated_minor = 100000, remaining_minor = 0 WHERE id = 'sp_spent'`); err != nil {
+		t.Fatalf("spend payment: %v", err)
+	}
+
+	_, err := store.RunNow(t.Context(), userID)
+	if !errors.Is(err, splitexecutions.ErrNoAvailableFunds) {
+		t.Fatalf("RunNow() error = %v, want ErrNoAvailableFunds", err)
+	}
+	var executions int
+	if err := pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM split_executions WHERE user_id = $1`, userID).Scan(&executions); err != nil {
+		t.Fatalf("count executions: %v", err)
+	}
+	if executions != 0 {
+		t.Errorf("executions = %d, want 0", executions)
+	}
+}
+
+// TestRunNowExcludesSatisfiedRules covers story 64: a Rule that already has
+// a successful Allocation for the payment is excluded, and the run is its own
+// manual execution. When every rule is satisfied there is nothing to run and
+// the User gets the same empty-state sentinel.
+func TestRunNowExcludesSatisfiedRules(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_rent")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Rent", destinationType: "wallet", destinationID: "w_rent",
+		method: "fixed", fixedMinor: ptr64(50000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_auto", 100000)
+	if _, err := store.ExecuteAutomatic(t.Context(), paymentID); err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+
+	// The only rule already succeeded for this payment: Run Now has nothing
+	// to allocate and reports the empty state without creating an execution.
+	_, err := store.RunNow(t.Context(), userID)
+	if !errors.Is(err, splitexecutions.ErrNoAvailableFunds) {
+		t.Fatalf("RunNow() error = %v, want ErrNoAvailableFunds", err)
+	}
+
+	// A second rule that was never satisfied is NOT excluded, so adding it
+	// gives the run something to do against the same payment's remainder.
+	seedWallet(t, pool, "w_savings")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Savings", destinationType: "wallet", destinationID: "w_savings",
+		method: "fixed", fixedMinor: ptr64(40000), priority: 2,
+	})
+	execution, err := store.RunNow(t.Context(), userID)
+	if err != nil {
+		t.Fatalf("RunNow() error = %v", err)
+	}
+	if execution.SalaryPaymentID != paymentID {
+		t.Errorf("payment = %q, want %q", execution.SalaryPaymentID, paymentID)
+	}
+	if len(execution.Allocations) != 1 || execution.Allocations[0].RuleName != "Savings" {
+		t.Fatalf("allocations = %+v, want only the Savings rule", execution.Allocations)
+	}
+	if execution.Status != splitexecutions.StatusSuccessful {
+		t.Errorf("status = %q, want successful", execution.Status)
+	}
+	var remaining int64
+	if err := pool.QueryRow(t.Context(),
+		`SELECT remaining_minor FROM salary_payments WHERE id = $1`, paymentID).Scan(&remaining); err != nil {
+		t.Fatalf("read payment: %v", err)
+	}
+	if remaining != 10000 {
+		t.Errorf("remaining = %d, want 10000", remaining)
+	}
+}
+
+// TestRunNowRetriesSkippedRuleWhenFundsAvailable covers story 65: a Rule that
+// was skipped for insufficient funds is retried by Run Now once a payment
+// with funds to cover it exists.
+func TestRunNowRetriesSkippedRuleWhenFundsAvailable(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_a")
+	seedWallet(t, pool, "w_b")
+	// Rent consumes the whole first payment; Savings is skipped for want of funds.
+	seedRule(t, pool, splitRuleSeed{
+		name: "Rent", destinationType: "wallet", destinationID: "w_a",
+		method: "fixed", fixedMinor: ptr64(100000), priority: 1,
+	})
+	seedRule(t, pool, splitRuleSeed{
+		name: "Savings", destinationType: "wallet", destinationID: "w_b",
+		method: "fixed", fixedMinor: ptr64(20000), priority: 2,
+	})
+	seedPaymentAt(t, pool, "sp_jan", 100000, "2026-01-01T00:00:00Z")
+	if _, err := store.ExecuteAutomatic(t.Context(), "sp_jan"); err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	// A smaller February pay arrives: sp_jan is fully spent, so Run Now runs
+	// against sp_feb, where the skipped Savings rule is retried. Rent is
+	// evaluated there too (exclusion is per payment) and skips for want of
+	// funds, which is the correct outcome for a rule that cannot be funded.
+	seedPaymentAt(t, pool, "sp_feb", 30000, "2026-02-01T00:00:00Z")
+
+	execution, err := store.RunNow(t.Context(), userID)
+	if err != nil {
+		t.Fatalf("RunNow() error = %v", err)
+	}
+	if execution.SalaryPaymentID != "sp_feb" {
+		t.Fatalf("payment = %q, want sp_feb", execution.SalaryPaymentID)
+	}
+	var savings *splitexecutions.Allocation
+	for _, alloc := range execution.Allocations {
+		if alloc.RuleName == "Savings" {
+			savings = alloc
+		}
+	}
+	if savings == nil {
+		t.Fatalf("Savings allocation missing from %+v", execution.Allocations)
+	}
+	if savings.Status != splitexecutions.AllocationSuccess {
+		t.Errorf("Savings status = %q, want success (retried with funds available)", savings.Status)
+	}
+	if savings.AllocatedAmountMinor != 20000 {
+		t.Errorf("Savings allocated = %d, want 20000", savings.AllocatedAmountMinor)
+	}
+}
+
+// TestConcurrentRunNowCannotDoubleAllocate covers story 67: two simultaneous
+// Run Now calls serialise on the payment row lock, so the second sees the
+// first's committed allocations and cannot fund the same rule twice.
+func TestConcurrentRunNowCannotDoubleAllocate(t *testing.T) {
+	store, pool := newStore(t)
+	seedWallet(t, pool, "w_first")
+	seedWallet(t, pool, "w_second")
+	// The automatic run funds only the first rule, leaving a remainder.
+	seedRule(t, pool, splitRuleSeed{
+		name: "First", destinationType: "wallet", destinationID: "w_first",
+		method: "fixed", fixedMinor: ptr64(60000), priority: 1,
+	})
+	seedPaymentAt(t, pool, "sp_once", 100000, "2026-01-01T00:00:00Z")
+	if _, err := store.ExecuteAutomatic(t.Context(), "sp_once"); err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	// A second rule arrives that the remainder can fund exactly once. Both
+	// concurrent Run Now calls will see it as retryable.
+	seedRule(t, pool, splitRuleSeed{
+		name: "Second", destinationType: "wallet", destinationID: "w_second",
+		method: "fixed", fixedMinor: ptr64(30000), priority: 2,
+	})
+
+	type result struct {
+		execution *splitexecutions.Execution
+		err       error
+	}
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			execution, err := store.RunNow(t.Context(), userID)
+			results <- result{execution, err}
+		}()
+	}
+	succeeded, failed := 0, 0
+	for i := 0; i < 2; i++ {
+		r := <-results
+		switch {
+		case r.err == nil && r.execution != nil:
+			succeeded++
+		case errors.Is(r.err, splitexecutions.ErrNoAvailableFunds):
+			failed++
+		default:
+			t.Fatalf("RunNow() error = %v", r.err)
+		}
+	}
+	if succeeded != 1 || failed != 1 {
+		t.Errorf("succeeded/failed = %d/%d, want 1/1", succeeded, failed)
+	}
+	var remaining int64
+	if err := pool.QueryRow(t.Context(),
+		`SELECT remaining_minor FROM salary_payments WHERE id = 'sp_once'`).Scan(&remaining); err != nil {
+		t.Fatalf("read payment: %v", err)
+	}
+	if remaining != 10000 {
+		t.Errorf("remaining = %d, want 10000 (funded once)", remaining)
+	}
+	var allocated int64
+	if err := pool.QueryRow(t.Context(),
+		`SELECT COALESCE(SUM(allocated_amount_minor), 0) FROM split_allocations
+		 WHERE split_rule_id = 'Second_rule' AND status = 'success'`).Scan(&allocated); err != nil {
+		t.Fatalf("sum allocations: %v", err)
+	}
+	if allocated != 30000 {
+		t.Errorf("total allocated for the rule = %d, want 30000", allocated)
+	}
+}

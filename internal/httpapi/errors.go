@@ -32,6 +32,9 @@ const (
 	// CodeOverAllocated reports a Split Rule activation whose active percentage
 	// rules would sum above 100% (spec §7).
 	CodeOverAllocated = "over_allocated"
+	// CodeNoAvailableFunds reports a Run Now against a User with no Remaining
+	// Salary and no rule left to allocate (spec §8, story 66).
+	CodeNoAvailableFunds = "no_available_funds"
 	// CodeRuleExists reports a second non-deleted Split Rule for one
 	// Destination (spec §16).
 	CodeRuleExists = "rule_exists"
@@ -93,6 +96,12 @@ func Conflict(message string) *APIError {
 
 func IdempotencyConflict(message string) *APIError {
 	return newAPIError(http.StatusConflict, CodeIdempotencyConflict, message, nil)
+}
+
+// NoAvailableFunds reports a Run Now with nothing left to allocate (spec §8,
+// story 66): the client shows a clear empty state instead of an error.
+func NoAvailableFunds(message string) *APIError {
+	return newAPIError(http.StatusConflict, CodeNoAvailableFunds, message, nil)
 }
 
 func DestinationInUse(message string) *APIError {

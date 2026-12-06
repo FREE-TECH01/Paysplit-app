@@ -144,6 +144,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.splitrules != nil {
 		api.splitRuleRoutes(router)
 	}
+	if api.splitexecutions != nil {
+		api.splitRoutes(router)
+	}
 	if api.transfers != nil {
 		api.transferRoutes(router)
 	}

@@ -34,6 +34,11 @@ var (
 	// ErrAlreadyExecuted reports a second automatic execution for a Salary
 	// Payment; the unique constraint is the backstop (spec §6).
 	ErrAlreadyExecuted = errors.New("splitexecutions: salary payment already executed")
+	// ErrNoAvailableFunds reports that Run Now has nothing to allocate: either
+	// no Salary Payment has Remaining Salary, or every rule for the oldest one
+	// is already satisfied for it. The endpoint maps it to
+	// 409 no_available_funds (spec §8, story 66).
+	ErrNoAvailableFunds = errors.New("splitexecutions: no available funds")
 )
 
 // Execution status values (spec §8).
@@ -92,80 +97,191 @@ func (s *Store) ExecuteAutomatic(ctx context.Context, paymentID string) (*Execut
 		if len(rules) == 0 {
 			return ErrNoActiveRules
 		}
-
-		executionID, err := id.New("se_")
-		if err != nil {
-			return fmt.Errorf("splitexecutions: %w", err)
-		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO split_executions
-			 (id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status)
-			 VALUES ($1, $2, $3, 'automatic', $4, $5, $6)`,
-			executionID, paymentID, userID, amountMinor, currency, StatusPending); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-				return ErrAlreadyExecuted
-			}
-			return fmt.Errorf("splitexecutions: insert execution: %w", err)
-		}
-
-		remaining := remainingMinor
-		pending, succeeded, failed := 0, 0, 0
-		unfunded, zeroAmount := 0, 0
-		for i, r := range rules {
-			alloc, err := allocateRule(ctx, tx, executionID, paymentID, userID, currency, amountMinor, r, remaining, i+1)
-			if err != nil {
-				return err
-			}
-			remaining -= alloc.AllocatedAmountMinor
-			switch alloc.Status {
-			case AllocationPending:
-				pending++
-			case AllocationSuccess:
-				succeeded++
-			case AllocationSkipped, AllocationFailed:
-				failed++
-				if alloc.SkipReason == "zero_amount" {
-					zeroAmount++
-				} else {
-					unfunded++
-				}
-			}
-		}
-
-		// Status (spec §8): any in-flight Transfer makes the execution
-		// pending; otherwise every rule decided means successful,
-		// partially_completed, or failed.
-		status := StatusSuccessful
-		failureReason := ""
-		switch {
-		case pending > 0:
-			status = StatusPending
-		case succeeded == 0 && failed > 0:
-			// An all-skipped run reports why nothing funded (spec §8).
-			status = StatusFailed
-			if unfunded > 0 {
-				failureReason = "insufficient_funds"
-			} else {
-				failureReason = "zero_amount"
-			}
-		case succeeded > 0 && failed > 0:
-			status = StatusPartiallyCompleted
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE split_executions SET status = $2, failure_reason = $3, updated_at = now()
-			 WHERE id = $1`,
-			executionID, status, failureReason); err != nil {
-			return fmt.Errorf("splitexecutions: finalize execution: %w", err)
-		}
-
-		execution, err = s.load(ctx, tx, executionID)
+		execution, err = s.runRules(ctx, tx, "automatic", paymentID, userID, amountMinor, remainingMinor, currency, rules)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return execution, nil
+}
+
+// RunNow is the manual Split Execution (issue 13, spec §8): it runs the
+// User's active Split Rules against the oldest Salary Payment that still has
+// Remaining Salary, excluding rules already satisfied for that payment and
+// retrying ones that were skipped or failed. The run is its own manual
+// execution; the percentage base stays the payment amount so the rules have
+// an unambiguous basis (story 63).
+//
+// Concurrency is controlled the same way as the automatic path: the payment
+// row is locked for the whole run, so a second simultaneous call sees the
+// first's committed allocations and either funds what is left or reports the
+// empty state (story 67).
+func (s *Store) RunNow(ctx context.Context, userID string) (*Execution, error) {
+	paymentID, err := s.oldestFundedPayment(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var execution *Execution
+	err = s.withPaymentLock(ctx, paymentID, func(ctx context.Context, tx pgx.Tx) error {
+		_, amountMinor, remainingMinor, currency, err := lockPayment(ctx, tx, paymentID)
+		if err != nil {
+			return err
+		}
+		// The payment was picked with Remaining Salary; re-check under the
+		// lock in case a webhook or another Run Now spent it meanwhile.
+		if remainingMinor <= 0 {
+			return ErrNoAvailableFunds
+		}
+		rules, err := activeRules(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		satisfied, err := satisfiedRuleIDs(ctx, tx, paymentID)
+		if err != nil {
+			return err
+		}
+		eligible := make([]rule, 0, len(rules))
+		for _, r := range rules {
+			if satisfied[r.ID] {
+				continue
+			}
+			eligible = append(eligible, r)
+		}
+		if len(eligible) == 0 {
+			// Every rule for this payment is already satisfied: there is
+			// nothing left to allocate, the same empty state as no funds.
+			return ErrNoAvailableFunds
+		}
+		execution, err = s.runRules(ctx, tx, "manual", paymentID, userID, amountMinor, remainingMinor, currency, eligible)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return execution, nil
+}
+
+// oldestFundedPayment picks the Salary Payment Run Now runs against: the
+// oldest one with Remaining Salary (stories 62 and 63).
+func (s *Store) oldestFundedPayment(ctx context.Context, userID string) (string, error) {
+	var paymentID string
+	err := s.pool.QueryRow(ctx,
+		`SELECT id FROM salary_payments
+		 WHERE user_id = $1 AND remaining_minor > 0
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 1`,
+		userID).Scan(&paymentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNoAvailableFunds
+	}
+	if err != nil {
+		return "", fmt.Errorf("splitexecutions: oldest funded payment: %w", err)
+	}
+	return paymentID, nil
+}
+
+// satisfiedRuleIDs reports the Split Rules that already have a successful or
+// pending Allocation for one Salary Payment (story 64). Pending counts: a
+// Beneficiary Allocation whose Transfer is still in flight must not be
+// funded again.
+func satisfiedRuleIDs(ctx context.Context, tx pgx.Tx, paymentID string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT DISTINCT sa.split_rule_id
+		 FROM split_allocations sa
+		 JOIN split_executions se ON se.id = sa.split_execution_id
+		 WHERE se.salary_payment_id = $1 AND sa.status IN ($2, $3)`,
+		paymentID, AllocationSuccess, AllocationPending)
+	if err != nil {
+		return nil, fmt.Errorf("splitexecutions: satisfied rules: %w", err)
+	}
+	defer rows.Close()
+
+	satisfied := map[string]bool{}
+	for rows.Next() {
+		var ruleID string
+		if err := rows.Scan(&ruleID); err != nil {
+			return nil, fmt.Errorf("splitexecutions: scan satisfied rule: %w", err)
+		}
+		satisfied[ruleID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("splitexecutions: satisfied rules: %w", err)
+	}
+	return satisfied, nil
+}
+
+// runRules inserts the execution row, evaluates the given rules in order,
+// and finalizes the execution status (spec §8). It runs inside the caller's
+// transaction, which already holds the payment's lock.
+func (s *Store) runRules(ctx context.Context, tx pgx.Tx, trigger, paymentID, userID string, amountMinor, remainingMinor int64, currency string, rules []rule) (*Execution, error) {
+	executionID, err := id.New("se_")
+	if err != nil {
+		return nil, fmt.Errorf("splitexecutions: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO split_executions
+		 (id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		executionID, paymentID, userID, trigger, amountMinor, currency, StatusPending); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrAlreadyExecuted
+		}
+		return nil, fmt.Errorf("splitexecutions: insert execution: %w", err)
+	}
+
+	remaining := remainingMinor
+	pending, succeeded, failed := 0, 0, 0
+	unfunded, zeroAmount := 0, 0
+	for i, r := range rules {
+		alloc, err := allocateRule(ctx, tx, executionID, paymentID, userID, currency, amountMinor, r, remaining, i+1)
+		if err != nil {
+			return nil, err
+		}
+		remaining -= alloc.AllocatedAmountMinor
+		switch alloc.Status {
+		case AllocationPending:
+			pending++
+		case AllocationSuccess:
+			succeeded++
+		case AllocationSkipped, AllocationFailed:
+			failed++
+			if alloc.SkipReason == "zero_amount" {
+				zeroAmount++
+			} else {
+				unfunded++
+			}
+		}
+	}
+
+	// Status (spec §8): any in-flight Transfer makes the execution
+	// pending; otherwise every rule decided means successful,
+	// partially_completed, or failed.
+	status := StatusSuccessful
+	failureReason := ""
+	switch {
+	case pending > 0:
+		status = StatusPending
+	case succeeded == 0 && failed > 0:
+		// An all-skipped run reports why nothing funded (spec §8).
+		status = StatusFailed
+		if unfunded > 0 {
+			failureReason = "insufficient_funds"
+		} else {
+			failureReason = "zero_amount"
+		}
+	case succeeded > 0 && failed > 0:
+		status = StatusPartiallyCompleted
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE split_executions SET status = $2, failure_reason = $3, updated_at = now()
+		 WHERE id = $1`,
+		executionID, status, failureReason); err != nil {
+		return nil, fmt.Errorf("splitexecutions: finalize execution: %w", err)
+	}
+	return s.load(ctx, tx, executionID)
 }
 
 // withPaymentLock serialises work on one Salary Payment with a row lock, so
