@@ -24,6 +24,11 @@ const (
 	// CodeIdempotencyConflict reports a reused Idempotency-Key with a
 	// different request body (spec §11).
 	CodeIdempotencyConflict = "idempotency_conflict"
+	// CodeDestinationInUse reports a Destination a non-deleted Split Rule still
+	// targets (spec §7).
+	CodeDestinationInUse = "destination_in_use"
+	// CodeInsufficientFunds reports a movement larger than the derived balance.
+	CodeInsufficientFunds = "insufficient_funds"
 )
 
 // APIError is an error with an HTTP status, a stable code, and a message safe
@@ -82,6 +87,14 @@ func Conflict(message string) *APIError {
 
 func IdempotencyConflict(message string) *APIError {
 	return newAPIError(http.StatusConflict, CodeIdempotencyConflict, message, nil)
+}
+
+func DestinationInUse(message string) *APIError {
+	return newAPIError(http.StatusConflict, CodeDestinationInUse, message, nil)
+}
+
+func InsufficientFunds(message string) *APIError {
+	return newAPIError(http.StatusUnprocessableEntity, CodeInsufficientFunds, message, nil)
 }
 
 func RateLimited(message string) *APIError {

@@ -18,6 +18,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
+	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
 
 // Pinger is the subset of the PostgreSQL pool the readiness endpoint needs.
@@ -74,6 +75,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.salary = salary.NewStore(deps.Pool)
 		api.ledger = ledger.NewStore(deps.Pool)
 		api.idempotency = idempotency.NewStore(deps.Pool)
+		api.wallets = wallets.NewStore(deps.Pool, api.ledger)
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
@@ -114,6 +116,9 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.salaryRoutes(router)
 		api.paystackWebhookRoutes(router)
 	}
+	if api.wallets != nil {
+		api.walletRoutes(router)
+	}
 
 	return router, nil
 }
@@ -129,7 +134,11 @@ type api struct {
 	// idempotency stores the replay records behind manual money endpoints.
 	// The §11 money routes (wallet return, run now, pay-in, transfer retry)
 	// mount requireIdempotencyKey on top of it as they land.
-	idempotency             *idempotency.Store
+	idempotency *idempotency.Store
+	wallets     *wallets.Store
+	// destinations reports Split Rule claims on Wallets. It is nil until
+	// Split Rules land (issue 10).
+	destinations            destinationChecker
 	jwtSecret               string
 	limiter                 *rateLimiter
 	verification            provider.VerificationProvider
