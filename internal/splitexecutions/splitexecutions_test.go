@@ -11,6 +11,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitstate"
 	"github.com/FREE-TECH01/Paysplit-app/internal/testutil"
 	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 )
@@ -145,14 +146,21 @@ func TestExecuteAutomaticWalletFixedAllocation(t *testing.T) {
 
 	// A decided outcome writes the matrix's optional in-app alert (spec §13:
 	// split completed is in-app only, so exactly one row).
-	var splitNotifications int
+	var splitNotifications, receipts int
 	if err := pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'split_completed'`,
-		userID).Scan(&splitNotifications); err != nil {
-		t.Fatalf("count split notifications: %v", err)
+		`SELECT count(*) FILTER (WHERE type = 'split_completed'),
+		        count(*) FILTER (WHERE type = 'disbursement_receipt')
+		 FROM notifications WHERE user_id = $1`,
+		userID).Scan(&splitNotifications, &receipts); err != nil {
+		t.Fatalf("count notifications: %v", err)
 	}
 	if splitNotifications != 1 {
 		t.Errorf("split_completed notifications = %d, want 1 in-app row", splitNotifications)
+	}
+	// The wallet move is a disbursement, so its mandatory receipt writes
+	// both channels (spec §13).
+	if receipts != 2 {
+		t.Errorf("disbursement_receipt notifications = %d, want 2 (email + in-app)", receipts)
 	}
 }
 
@@ -311,6 +319,13 @@ func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
 		name: "Send", destinationType: "beneficiary", destinationID: "ben_1",
 		method: "fixed", fixedMinor: ptr64(40000), priority: 1,
 	})
+	// A rule the remaining salary cannot fund: its alert is known now even
+	// though the run itself is still waiting on the Transfer.
+	seedWallet(t, pool, "w_too_big")
+	seedRule(t, pool, splitRuleSeed{
+		name: "Too big", destinationType: "wallet", destinationID: "w_too_big",
+		method: "fixed", fixedMinor: ptr64(90000), priority: 2,
+	})
 	paymentID := seedPayment(t, pool, "sp_transfer", 100000)
 
 	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
@@ -330,6 +345,17 @@ func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
 	if premature != 0 {
 		t.Errorf("split_completed notifications while pending = %d, want 0", premature)
 	}
+	// The skipped rule's alert does not wait for the Transfer (spec §13:
+	// insufficient funds is its own optional in-app alert).
+	var insufficient int
+	if err := pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'insufficient_funds'`,
+		userID).Scan(&insufficient); err != nil {
+		t.Fatalf("count insufficient-funds notifications: %v", err)
+	}
+	if insufficient != 1 {
+		t.Errorf("insufficient_funds notifications = %d, want 1 in-app row", insufficient)
+	}
 	alloc := execution.Allocations[0]
 	if alloc.Status != splitexecutions.AllocationPending || alloc.TransferID == "" {
 		t.Errorf("allocation = %s transfer %q, want pending with a Transfer intent", alloc.Status, alloc.TransferID)
@@ -344,6 +370,54 @@ func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
 	}
 	if balance != 40000 {
 		t.Errorf("TRANSFERS_PAYABLE balance = %d, want 40000", balance)
+	}
+}
+
+// TestRetryingAllocationKeepsTheExecutionPending covers spec §8: an execution
+// is pending while at least one Transfer is in flight or retrying, so a
+// retrying Allocation must not be finalized as a decided outcome.
+func TestRetryingAllocationKeepsTheExecutionPending(t *testing.T) {
+	store, pool := newStore(t)
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO beneficiaries (id, user_id, name, bank_code, account_number_enc, account_number_masked)
+		 VALUES ('ben_retry', $1, 'Ben', '058B', '\x00', '***0000')`, userID); err != nil {
+		t.Fatalf("seed beneficiary: %v", err)
+	}
+	seedRule(t, pool, splitRuleSeed{
+		name: "Send", destinationType: "beneficiary", destinationID: "ben_retry",
+		method: "fixed", fixedMinor: ptr64(40000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_retrying", 100000)
+
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`UPDATE split_allocations SET status = $2 WHERE split_execution_id = $1`,
+		execution.ID, splitexecutions.AllocationRetrying); err != nil {
+		t.Fatalf("mark allocation retrying: %v", err)
+	}
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if err := splitstate.Finalize(t.Context(), tx, execution.ID, userID); err != nil {
+		t.Fatalf("Finalize() error = %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	var status string
+	if err := pool.QueryRow(t.Context(),
+		`SELECT status FROM split_executions WHERE id = $1`, execution.ID).Scan(&status); err != nil {
+		t.Fatalf("read execution: %v", err)
+	}
+	if status != splitexecutions.StatusPending {
+		t.Errorf("status = %q, want pending while an Allocation is retrying", status)
 	}
 }
 
@@ -573,6 +647,50 @@ func TestRunNowRetriesSkippedRuleWhenFundsAvailable(t *testing.T) {
 	}
 	if savings.AllocatedAmountMinor != 20000 {
 		t.Errorf("Savings allocated = %d, want 20000", savings.AllocatedAmountMinor)
+	}
+}
+
+// TestRunNowDoesNotRefundARuleWithAFailedTransfer covers story 75: a rule
+// handed to the Transfer path is retried through that Transfer, under its
+// stable provider reference. Run Now must not fund the same rule again, or
+// both paths could pay the Beneficiary.
+func TestRunNowDoesNotRefundARuleWithAFailedTransfer(t *testing.T) {
+	store, pool := newStore(t)
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO beneficiaries (id, user_id, name, bank_code, account_number_enc, account_number_masked)
+		 VALUES ('ben_failed', $1, 'Ben', '058B', '\x00', '***0000')`, userID); err != nil {
+		t.Fatalf("seed beneficiary: %v", err)
+	}
+	seedRule(t, pool, splitRuleSeed{
+		name: "Send", destinationType: "beneficiary", destinationID: "ben_failed",
+		method: "fixed", fixedMinor: ptr64(40000), priority: 1,
+	})
+	paymentID := seedPayment(t, pool, "sp_failed", 100000)
+	execution, err := store.ExecuteAutomatic(t.Context(), paymentID)
+	if err != nil {
+		t.Fatalf("ExecuteAutomatic() error = %v", err)
+	}
+	alloc := execution.Allocations[0]
+	if _, err := pool.Exec(t.Context(),
+		`UPDATE transfers SET status = 'failed', failure_reason = 'invalid_account_number'
+		 WHERE allocation_id = $1`, alloc.ID); err != nil {
+		t.Fatalf("fail transfer: %v", err)
+	}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := splitstate.RecordAllocation(t.Context(), tx, alloc.ID, splitexecutions.AllocationFailed); err != nil {
+		t.Fatalf("RecordAllocation() error = %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	// The rule's Transfer is still retryable, so Run Now must leave it alone
+	// even though the Salary Payment still has Remaining Salary.
+	if _, err := store.RunNow(t.Context(), userID); !errors.Is(err, splitexecutions.ErrNoAvailableFunds) {
+		t.Errorf("RunNow() error = %v, want ErrNoAvailableFunds", err)
 	}
 }
 

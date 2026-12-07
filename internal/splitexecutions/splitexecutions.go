@@ -20,6 +20,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitstate"
 	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
 )
@@ -43,21 +44,20 @@ var (
 	ErrNoAvailableFunds = errors.New("splitexecutions: no available funds")
 )
 
-// Execution status values (spec §8).
+// Execution and Allocation status values (spec §8 and §2). The Split Engine
+// and the Transfer path share one state machine, so the vocabulary lives in
+// splitstate.
 const (
-	StatusPending            = "pending"
-	StatusSuccessful         = "successful"
-	StatusPartiallyCompleted = "partially_completed"
-	StatusFailed             = "failed"
-)
+	StatusPending            = splitstate.ExecutionPending
+	StatusSuccessful         = splitstate.ExecutionSuccessful
+	StatusPartiallyCompleted = splitstate.ExecutionPartiallyCompleted
+	StatusFailed             = splitstate.ExecutionFailed
 
-// Allocation status values (spec §20).
-const (
-	AllocationPending  = "pending"
-	AllocationSuccess  = "success"
-	AllocationSkipped  = "skipped"
-	AllocationFailed   = "failed"
-	AllocationRetrying = "retrying"
+	AllocationPending  = splitstate.AllocationPending
+	AllocationSuccess  = splitstate.AllocationSuccess
+	AllocationSkipped  = splitstate.AllocationSkipped
+	AllocationFailed   = splitstate.AllocationFailed
+	AllocationRetrying = splitstate.AllocationRetrying
 )
 
 // Store runs Split Executions over a pool.
@@ -184,17 +184,20 @@ func (s *Store) oldestFundedPayment(ctx context.Context, userID string) (string,
 	return paymentID, nil
 }
 
-// satisfiedRuleIDs reports the Split Rules that already have a successful or
-// pending Allocation for one Salary Payment (story 64). Pending counts: a
-// Beneficiary Allocation whose Transfer is still in flight must not be
-// funded again.
+// satisfiedRuleIDs reports the Split Rules that already have a successful,
+// pending, or retrying Allocation for one Salary Payment (story 64), plus any
+// rule whose Allocation has a Transfer. A rule handed to the Transfer path is
+// retried through that Transfer, under its stable provider reference, so
+// funding it again from Run Now would create a second payment (story 75).
 func satisfiedRuleIDs(ctx context.Context, tx pgx.Tx, paymentID string) (map[string]bool, error) {
 	rows, err := tx.Query(ctx,
 		`SELECT DISTINCT sa.split_rule_id
 		 FROM split_allocations sa
 		 JOIN split_executions se ON se.id = sa.split_execution_id
-		 WHERE se.salary_payment_id = $1 AND sa.status IN ($2, $3)`,
-		paymentID, AllocationSuccess, AllocationPending)
+		 WHERE se.salary_payment_id = $1
+		   AND (sa.status IN ($2, $3, $4)
+		        OR EXISTS (SELECT 1 FROM transfers t WHERE t.allocation_id = sa.id))`,
+		paymentID, AllocationSuccess, AllocationPending, AllocationRetrying)
 	if err != nil {
 		return nil, fmt.Errorf("splitexecutions: satisfied rules: %w", err)
 	}
@@ -237,55 +240,19 @@ func (s *Store) runExecution(ctx context.Context, tx pgx.Tx, trigger, paymentID,
 	}
 
 	remaining := remainingMinor
-	pending, succeeded, failed := 0, 0, 0
-	unfunded, zeroAmount := 0, 0
 	for i, r := range rules {
 		alloc, err := allocateRule(ctx, tx, executionID, paymentID, userID, currency, amountMinor, r, remaining, i+1)
 		if err != nil {
 			return nil, err
 		}
 		remaining -= alloc.AllocatedAmountMinor
-		switch alloc.Status {
-		case AllocationPending:
-			pending++
-		case AllocationSuccess:
-			succeeded++
-		case AllocationSkipped, AllocationFailed:
-			failed++
-			if alloc.SkipReason == "zero_amount" {
-				zeroAmount++
-			} else {
-				unfunded++
-			}
-		}
 	}
 
-	// Status (spec §8): any in-flight Transfer makes the execution
-	// pending; otherwise every rule decided means successful,
-	// partially_completed, or failed.
-	status := StatusSuccessful
-	failureReason := ""
-	switch {
-	case pending > 0:
-		status = StatusPending
-	case succeeded == 0 && failed > 0:
-		// An all-skipped run reports why nothing funded (spec §8).
-		status = StatusFailed
-		if unfunded > 0 {
-			failureReason = "insufficient_funds"
-		} else {
-			failureReason = "zero_amount"
-		}
-	case succeeded > 0 && failed > 0:
-		status = StatusPartiallyCompleted
-	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE split_executions SET status = $2, failure_reason = $3, updated_at = now()
-		 WHERE id = $1`,
-		executionID, status, failureReason); err != nil {
-		return nil, fmt.Errorf("splitexecutions: finalize execution: %w", err)
-	}
-	if err := notifyExecution(ctx, tx, executionID, userID, status, failureReason); err != nil {
+	// Status (spec §8): any in-flight Transfer makes the execution pending;
+	// otherwise every rule decided means successful, partially_completed, or
+	// failed. The Transfer path finalizes a pending run when its last Transfer
+	// settles or fails, using the same state machine.
+	if err := splitstate.Finalize(ctx, tx, executionID, userID); err != nil {
 		return nil, err
 	}
 	return s.load(ctx, tx, executionID)
@@ -488,9 +455,9 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 	// cannot be fully funded from the remaining amount.
 	switch {
 	case requested == 0:
-		alloc.Status, alloc.SkipReason = AllocationSkipped, "zero_amount"
+		alloc.Status, alloc.SkipReason = AllocationSkipped, splitstate.SkipZeroAmount
 	case requested > remaining:
-		alloc.Status, alloc.SkipReason = AllocationSkipped, "insufficient_funds"
+		alloc.Status, alloc.SkipReason = AllocationSkipped, splitstate.SkipInsufficientFunds
 	}
 	if alloc.Status == AllocationSkipped {
 		return alloc, insertAllocation(ctx, tx, userID, alloc)
@@ -517,6 +484,17 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 				{Account: salaryAccountName(userID), Direction: ledger.Debit, AmountMinor: requested},
 				{Account: wallets.AccountName(r.DestinationID), Direction: ledger.Credit, AmountMinor: requested},
 			},
+		}); err != nil {
+			return nil, err
+		}
+		// A wallet allocation is a disbursement: the matrix writes its
+		// mandatory receipt in the same transaction as the money move
+		// (spec §13). The Allocation is the occurrence, so a retried run
+		// finds the receipt already written.
+		if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+			EventKey: notifications.EventDisbursementReceipt, UserID: userID,
+			Title: "Wallet allocation receipt", Body: "Your wallet allocation completed. Your receipt is available in your transaction history.",
+			OccurrenceID: allocID,
 		}); err != nil {
 			return nil, err
 		}
@@ -567,61 +545,4 @@ func insertAllocation(ctx context.Context, tx pgx.Tx, userID string, alloc *Allo
 		return fmt.Errorf("splitexecutions: insert allocation: %w", err)
 	}
 	return nil
-}
-
-// notifyExecution writes the event matrix's split-outcome rows inside the
-// run's transaction (spec §13: Split completed / partial / failed are
-// optional in-app alerts; Insufficient funds is an optional in-app alert for
-// rules skipped without funding). The execution is the occurrence, so a
-// retried run does not notify twice (story 98).
-func notifyExecution(ctx context.Context, tx pgx.Tx, executionID, userID, status, failureReason string) error {
-	if status == StatusPending {
-		// An execution with Transfers still in flight has no outcome yet.
-		// Announcing it as completed would be a lie; the Transfer receipt
-		// and the settled outcome carry the user-facing news.
-		return nil
-	}
-	rows, err := tx.Query(ctx,
-		`SELECT count(*) FROM split_allocations
-		 WHERE split_execution_id = $1 AND status = 'skipped' AND skip_reason = 'insufficient_funds'`,
-		executionID)
-	if err != nil {
-		return fmt.Errorf("splitexecutions: count skipped allocations: %w", err)
-	}
-	skipped := 0
-	for rows.Next() {
-		if err := rows.Scan(&skipped); err != nil {
-			rows.Close()
-			return fmt.Errorf("splitexecutions: scan skipped count: %w", err)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("splitexecutions: count skipped allocations: %w", err)
-	}
-	if skipped > 0 {
-		if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
-			EventKey: notifications.EventInsufficientFunds, UserID: userID,
-			Title: "Some splits were skipped", Body: "Some of your splits did not have enough funds this time. Your remaining salary stays in your account.",
-			OccurrenceID: executionID,
-		}); err != nil {
-			return err
-		}
-	}
-
-	eventKey := notifications.EventSplitCompleted
-	title, body := "Split completed", "Your salary splits completed successfully."
-	switch status {
-	case StatusPartiallyCompleted:
-		eventKey = notifications.EventSplitPartial
-		title, body = "Split partially completed", "Some of your salary splits completed and others were skipped or failed."
-	case StatusFailed:
-		eventKey = notifications.EventSplitFailed
-		title, body = "Split failed", "None of your salary splits could be funded this time."
-	}
-	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
-		EventKey: eventKey, UserID: userID,
-		Title: title, Body: body,
-		OccurrenceID: executionID,
-	})
 }

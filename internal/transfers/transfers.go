@@ -24,6 +24,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitstate"
 )
 
 // TransfersPayableAccount is the liability account holding committed money
@@ -321,6 +322,11 @@ func (s *Store) ManualRetry(ctx context.Context, userID, transferID string) (*Tr
 	if err := postInitiationCampaign(ctx, tx, reopened, campaign); err != nil {
 		return nil, err
 	}
+	// The run is in flight again: its Allocation is retrying, so the Split
+	// Execution reports pending until this campaign settles (spec §8).
+	if err := splitstate.RecordAllocation(ctx, tx, locked.AllocationID, splitstate.AllocationRetrying); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("transfers: commit retry campaign: %w", err)
 	}
@@ -394,24 +400,38 @@ func (s *Store) settle(ctx context.Context, transferID string) (*Transfer, error
 	if transfer.Status == StatusSuccess {
 		return transfer, nil
 	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE transfers
-		 SET status = $2, settled_at = now(), failure_reason = '', failure_message = '',
-		     uncertain = false, next_attempt_at = NULL, updated_at = now()
-		 WHERE id = $1`,
-		transferID, StatusSuccess); err != nil {
-		return nil, fmt.Errorf("transfers: settle: %w", err)
-	}
-	if err := postSettlement(ctx, tx, transfer); err != nil {
-		return nil, err
-	}
-	if err := enqueueReceipt(ctx, tx, transfer); err != nil {
+	if err := settleInTx(ctx, tx, transfer); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("transfers: commit settlement: %w", err)
 	}
 	return s.Get(ctx, transferID)
+}
+
+// settleInTx applies one settlement inside the caller's transaction. Both the
+// provider-call path and the webhook path use it, so the Transfer, its money,
+// its Allocation, and the receipt can never drift apart.
+func settleInTx(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
+	if _, err := tx.Exec(ctx,
+		`UPDATE transfers
+		 SET status = $2, settled_at = now(), failure_reason = '', failure_message = '',
+		     uncertain = false, next_attempt_at = NULL, updated_at = now()
+		 WHERE id = $1`,
+		transfer.ID, StatusSuccess); err != nil {
+		return fmt.Errorf("transfers: settle: %w", err)
+	}
+	if err := postSettlement(ctx, tx, transfer); err != nil {
+		return err
+	}
+	if err := splitstate.RecordAllocation(ctx, tx, transfer.AllocationID, splitstate.AllocationSuccess); err != nil {
+		return err
+	}
+	if err := enqueueReceipt(ctx, tx, transfer); err != nil {
+		return err
+	}
+	transfer.Status = StatusSuccess
+	return nil
 }
 
 // enqueueReceipt writes the matrix's receipt per disbursement in the same
@@ -424,8 +444,15 @@ func enqueueReceipt(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
 		UserID:       transfer.UserID,
 		Title:        "Transfer receipt",
 		Body:         "Your transfer completed successfully. Your receipt is available in your transaction history.",
-		OccurrenceID: transfer.ID + ":" + strconv.Itoa(transfer.Campaign),
+		OccurrenceID: transfer.occurrenceID(),
 	})
+}
+
+// occurrenceID is the deduplication unit of one Transfer campaign. A redelivery
+// keeps the same key; a manual retry after a reversal is a new campaign and
+// therefore a new disbursement.
+func (t *Transfer) occurrenceID() string {
+	return t.ID + ":" + strconv.Itoa(t.Campaign)
 }
 
 // reconcileBeforeRetry asks the provider what became of an attempt whose
@@ -585,13 +612,8 @@ func (s *Store) fail(ctx context.Context, transfer *Transfer, reason, message st
 	if locked.Status == StatusFailed {
 		return locked, nil
 	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE transfers
-		 SET status = $2, failure_reason = $3, failure_message = $4,
-		     uncertain = false, next_attempt_at = NULL, updated_at = now()
-		 WHERE id = $1`,
-		transfer.ID, StatusFailed, reason, message); err != nil {
-		return nil, fmt.Errorf("transfers: record failure: %w", err)
+	if err := markFailed(ctx, tx, locked, reason, message); err != nil {
+		return nil, err
 	}
 	if err := postReversal(ctx, tx, locked); err != nil {
 		return nil, err
@@ -599,7 +621,7 @@ func (s *Store) fail(ctx context.Context, transfer *Transfer, reason, message st
 	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
 		EventKey: notifications.EventTransferFailed, UserID: locked.UserID,
 		Title: "Transfer failed", Body: "Your transfer could not be completed. Check the beneficiary's details and try again.",
-		OccurrenceID: locked.ID + ":" + strconv.Itoa(locked.Campaign),
+		OccurrenceID: locked.occurrenceID(),
 	}); err != nil {
 		return nil, err
 	}

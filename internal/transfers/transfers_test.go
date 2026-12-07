@@ -173,6 +173,13 @@ func TestInitiateSettlesAPendingTransfer(t *testing.T) {
 	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
 		t.Errorf("disbursement_receipt notifications after replay = %d, want 2", got)
 	}
+
+	// The settlement decides the owning Split Execution: it leaves pending
+	// and announces its outcome once (spec §13: split completed is in-app).
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 in-app row", got)
+	}
 }
 
 // A transfer the provider refuses outright stops, tells the User what to fix,
@@ -203,6 +210,13 @@ func TestTerminalFailureReturnsTheMoney(t *testing.T) {
 	assertBalance(t, f, "SALARY_ACCOUNT:"+userID, 0)
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 0)
+
+	// The failed disbursement decides the Split Execution and tells the
+	// User the outcome (spec §13: split failed is in-app).
+	assertExecutionStatus(t, f, "failed")
+	if got := countNotifications(t, f, "split_failed"); got != 1 {
+		t.Errorf("split_failed notifications = %d, want 1 in-app row", got)
+	}
 }
 
 // A transient provider failure retries on its own: the Transfer waits for the
@@ -430,6 +444,10 @@ func TestTransferSuccessWebhookSettlesOnce(t *testing.T) {
 	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
 		t.Errorf("disbursement_receipt notifications after replay = %d, want 2", got)
 	}
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 in-app row", got)
+	}
 }
 
 // A transfer.failed callback stops the Transfer and gives the committed money
@@ -460,6 +478,10 @@ func TestTransferFailedWebhookReturnsTheMoney(t *testing.T) {
 	assertBalance(t, f, "SALARY_ACCOUNT:"+userID, 0)
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 0)
+	assertExecutionStatus(t, f, "failed")
+	if got := countNotifications(t, f, "split_failed"); got != 1 {
+		t.Errorf("split_failed notifications = %d, want 1 in-app row", got)
+	}
 }
 
 // A transfer.reversed callback after settlement takes the money back: the
@@ -526,6 +548,10 @@ func TestReconciliationSettlesALateSuccess(t *testing.T) {
 	}
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 in-app row", got)
+	}
 }
 
 // Money PaySplit holds in TRANSFERS_PAYABLE for an attempt the provider has no
@@ -618,6 +644,19 @@ func TestManualRetryRunsAFailedTransferAgain(t *testing.T) {
 	assertBalance(t, f, "SALARY_ACCOUNT:"+userID, -250_000)
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
+
+	// The failed run became successful through the Transfer's own retry, so
+	// the User gets the completion alert the final outcome deserves.
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_failed"); got != 1 {
+		t.Errorf("split_failed notifications = %d, want 1 from the terminal failure", got)
+	}
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 after the retry", got)
+	}
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
+		t.Errorf("disbursement_receipt notifications = %d, want 2 from the retried settlement", got)
+	}
 }
 
 // A Transfer that settled is not something a User can pay again.
@@ -673,6 +712,18 @@ func countNotifications(t *testing.T, f *fixture, eventKey string) int {
 		t.Fatalf("count %s notifications: %v", eventKey, err)
 	}
 	return count
+}
+
+func assertExecutionStatus(t *testing.T, f *fixture, want string) {
+	t.Helper()
+	var got string
+	if err := f.pool.QueryRow(t.Context(),
+		`SELECT status FROM split_executions WHERE id = 'se_1'`).Scan(&got); err != nil {
+		t.Fatalf("read split execution: %v", err)
+	}
+	if got != want {
+		t.Errorf("split execution status = %q, want %q", got, want)
+	}
 }
 
 // Two scheduler workers must not both hand the same due Transfer to the
@@ -736,6 +787,17 @@ func TestReversalOfASettledTransferCreditsTheUserOnce(t *testing.T) {
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 0)
 
+	// The split run was already finalized when its Transfer settled. A later
+	// bank reversal is the Transfer's own failure, not a second split
+	// outcome, so it does not reopen the execution or contradict the alert.
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 from the settlement", got)
+	}
+	if got := countNotifications(t, f, "split_failed"); got != 0 {
+		t.Errorf("split_failed notifications after reversal = %d, want 0", got)
+	}
+
 	// The provider sends the failure callback that usually follows.
 	if _, err := f.store.ApplyWebhook(t.Context(), provider.PaymentEvent{
 		EventID:     "evt-failed-after-reversal",
@@ -779,6 +841,20 @@ func TestManualRetryAfterAReversalSettlesAgain(t *testing.T) {
 	assertBalance(t, f, "SALARY_ACCOUNT:"+userID, -250_000)
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
+
+	// The retry settles again, but the run's outcome is still successful, so
+	// the User is not sent a duplicate completion alert.
+	assertExecutionStatus(t, f, "successful")
+	if got := countNotifications(t, f, "split_completed"); got != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 for the run", got)
+	}
+	if got := countNotifications(t, f, "split_failed"); got != 0 {
+		t.Errorf("split_failed notifications = %d, want 0", got)
+	}
+	// Each settlement is a disbursement with its own mandatory receipt.
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 4 {
+		t.Errorf("disbursement_receipt notifications = %d, want 4 (two campaigns, email + in-app)", got)
+	}
 }
 
 // TestReconciliationDoesNotFlagAnUncertainRetryTransfer verifies that a

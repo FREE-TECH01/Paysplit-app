@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitstate"
 )
 
 // Payment callback events that move a Transfer (spec §12).
@@ -130,21 +130,9 @@ func (s *Store) applyWebhookEvent(ctx context.Context, tx pgx.Tx, transferID str
 			}
 			return &WebhookOutcome{State: WebhookMismatch, Transfer: transfer}, nil
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE transfers
-			 SET status = $2, settled_at = now(), failure_reason = '', failure_message = '',
-			     uncertain = false, next_attempt_at = NULL, updated_at = now()
-			 WHERE id = $1`,
-			transferID, StatusSuccess); err != nil {
-			return nil, fmt.Errorf("transfers: settle from webhook: %w", err)
-		}
-		if err := postSettlement(ctx, tx, transfer); err != nil {
+		if err := settleInTx(ctx, tx, transfer); err != nil {
 			return nil, err
 		}
-		if err := enqueueReceipt(ctx, tx, transfer); err != nil {
-			return nil, err
-		}
-		transfer.Status = StatusSuccess
 		return &WebhookOutcome{State: WebhookApplied, Transfer: transfer}, nil
 
 	case EventTransferFailed:
@@ -190,7 +178,7 @@ func (s *Store) applyWebhookFailure(ctx context.Context, tx pgx.Tx, transfer *Tr
 	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
 		EventKey: notifications.EventTransferFailed, UserID: transfer.UserID,
 		Title: "Transfer failed", Body: "Your transfer could not be completed. Check the beneficiary's details and try again.",
-		OccurrenceID: transfer.ID + ":" + strconv.Itoa(transfer.Campaign),
+		OccurrenceID: transfer.occurrenceID(),
 	})
 }
 
@@ -207,7 +195,7 @@ func markFailed(ctx context.Context, tx pgx.Tx, transfer *Transfer, reason, mess
 	transfer.Status = StatusFailed
 	transfer.FailureReason = reason
 	transfer.FailureMessage = message
-	return nil
+	return splitstate.RecordAllocation(ctx, tx, transfer.AllocationID, splitstate.AllocationFailed)
 }
 
 // reverseCampaign undoes what the current campaign posted and nothing more. It
