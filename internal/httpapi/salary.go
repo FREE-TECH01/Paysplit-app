@@ -203,7 +203,7 @@ func (a *api) processPaymentWebhook(w http.ResponseWriter, r *http.Request, body
 	}
 	if event.Type != paymentEventChargeSuccess {
 		// Every other event is acknowledged without side effects (spec §12).
-		WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+		a.respondPaymentWebhook(w, http.StatusAccepted, map[string]any{"status": "ignored"}, testMode)
 		return
 	}
 	receipt, err := a.salary.SalaryReceiptForEvent(r.Context(), event)
@@ -211,7 +211,7 @@ func (a *api) processPaymentWebhook(w http.ResponseWriter, r *http.Request, body
 		switch {
 		case errors.Is(err, salary.ErrUnknownDestination):
 			// An unattributed payment is acknowledged, not retried.
-			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			a.respondPaymentWebhook(w, http.StatusAccepted, map[string]any{"status": "ignored"}, testMode)
 			return
 		case errors.Is(err, salary.ErrDuplicateReceipt):
 			// A replay is acknowledged without recording twice, but a
@@ -219,7 +219,7 @@ func (a *api) processPaymentWebhook(w http.ResponseWriter, r *http.Request, body
 			// execution is retried against the existing Salary Payment
 			// (story 54: the split runs reliably once per salary).
 			a.retryAutomaticExecution(r, event.Reference)
-			WriteJSON(w, http.StatusAccepted, map[string]string{"status": "ignored"})
+			a.respondPaymentWebhook(w, http.StatusAccepted, map[string]any{"status": "ignored"}, testMode)
 			return
 		}
 		WriteError(w, r, a.logger, Internal(err))
@@ -237,11 +237,17 @@ func (a *api) processPaymentWebhook(w http.ResponseWriter, r *http.Request, body
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
-	payload := map[string]any{"status": "recorded", "salary_payment": receipt.ID}
+	a.respondPaymentWebhook(w, http.StatusAccepted,
+		map[string]any{"status": "recorded", "salary_payment": receipt.ID}, testMode)
+}
+
+// respondPaymentWebhook writes the webhook result, labelling a test-only
+// simulate-credit response so a caller can never mistake it for a real credit.
+func (a *api) respondPaymentWebhook(w http.ResponseWriter, status int, payload map[string]any, testMode bool) {
 	if testMode {
 		payload["test_mode"] = true
 	}
-	WriteJSON(w, http.StatusAccepted, payload)
+	WriteJSON(w, status, payload)
 }
 
 // confirmPayIn resolves the pending Salary Pay-in carrying this provider

@@ -22,7 +22,7 @@ import (
 // (spec §14). There is deliberately no admin registration endpoint.
 func (a *api) adminRoutes(router chi.Router) {
 	router.Route("/admin", func(r chi.Router) {
-		r.Post("/auth/login", a.handleAdminLogin)
+		r.With(a.limitAuth).Post("/auth/login", a.handleAdminLogin)
 
 		r.Group(func(r chi.Router) {
 			r.Use(a.adminAuthenticate)
@@ -48,8 +48,6 @@ func (a *api) adminRoutes(router chi.Router) {
 		})
 	})
 }
-
-type adminContext struct{}
 
 // adminAuthenticate admits only an admin-scoped token bound to an active
 // session and an account with the admin role. A User token is rejected here,
@@ -81,7 +79,6 @@ func (a *api) adminAuthenticate(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), authContextKey{}, authContext{user: user, session: session})
-		ctx = context.WithValue(ctx, adminContext{}, true)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
