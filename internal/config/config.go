@@ -80,6 +80,11 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 
+	// InternalCredential authenticates the external-cron wake-up
+	// endpoint POST /internal/tick (spec §15). The route is not mounted
+	// when it is unset.
+	InternalCredential string
+
 	ShutdownTimeout  time.Duration
 	ReadinessTimeout time.Duration
 }
@@ -142,6 +147,7 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.PaymentWebhookSecret = strings.TrimSpace(getenv("PAYMENT_WEBHOOK_SECRET"))
 	cfg.AdminEmail = strings.TrimSpace(getenv("ADMIN_EMAIL"))
 	cfg.AdminPassword = getenv("ADMIN_PASSWORD")
+	cfg.InternalCredential = strings.TrimSpace(getenv("INTERNAL_CREDENTIAL"))
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -187,6 +193,9 @@ func (c Config) validate() error {
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		return fmt.Errorf("config: ADMIN_EMAIL and ADMIN_PASSWORD must be set together")
+	}
+	if c.InternalCredential != "" && len(c.InternalCredential) < 16 {
+		return fmt.Errorf("config: INTERNAL_CREDENTIAL must be at least 16 characters")
 	}
 
 	switch c.LogLevel {
@@ -236,6 +245,12 @@ func (c Config) validate() error {
 	}
 	if containsWeakSecret(string(key)) {
 		return fmt.Errorf("config: ENCRYPTION_KEY is a development key; use a strong random 32-byte value in production")
+	}
+	if c.InternalCredential == "" {
+		return fmt.Errorf("config: INTERNAL_CREDENTIAL is required in production; POST /internal/tick authenticates with it")
+	}
+	if containsWeakSecret(c.InternalCredential) {
+		return fmt.Errorf("config: INTERNAL_CREDENTIAL is a development or well-known secret; use a strong random value in production")
 	}
 	if !c.AllowFakeProviders && (c.VerificationProvider == "fake" || c.PaymentProvider == "fake") {
 		return fmt.Errorf("config: fake providers are not allowed in production unless ALLOW_FAKE_PROVIDERS=true")
@@ -369,6 +384,7 @@ func (c Config) Redacted() string {
 		"allow_fake_providers":  c.AllowFakeProviders,
 		"admin_email":           c.AdminEmail,
 		"admin_password":        "<redacted>",
+		"internal_credential":   "<redacted>",
 		"shutdown_timeout":      c.ShutdownTimeout.String(),
 		"readiness_timeout":     c.ReadinessTimeout.String(),
 	}

@@ -53,6 +53,7 @@ Configuration comes only from environment variables. See `.env.example`.
 | `ALLOW_FAKE_PROVIDERS` | `false` | Production refuses fake adapters unless this is explicitly `true`. |
 | `ADMIN_EMAIL` | _(unset)_ | Seeds the single admin account at startup; set with `ADMIN_PASSWORD`. |
 | `ADMIN_PASSWORD` | _(unset)_ | Admin password; follows the normal password policy. |
+| `INTERNAL_CREDENTIAL` | _(unset)_ | Authenticates `POST /internal/tick`. Required in production; the route is not mounted when unset. |
 | `SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown budget. |
 | `READINESS_TIMEOUT` | `2s` | PostgreSQL ping budget for readiness. |
 
@@ -99,6 +100,28 @@ the standard error envelope:
   }
 }
 ```
+
+## Background jobs
+
+The in-process worker runs the PostgreSQL job queue (ADR 0005): Transfer
+retries every minute, Transfer Reconciliation every five minutes, DVA credit
+reconciliation every fifteen minutes, Salary Account provisioning retry hourly,
+the payday reminder daily at 08:00 Africa/Lagos, the monthly summary, the
+notification outbox, and daily session and idempotency-key cleanup. Jobs are
+claimed with `FOR UPDATE SKIP LOCKED`, retry with exponential backoff up to
+bounded attempts, and reach a dead-letter state. Scheduler leadership is a
+PostgreSQL advisory lock.
+
+An external cron can wake the worker at any time:
+
+```sh
+curl -i -X POST http://localhost:8080/internal/tick \
+  -H "X-Internal-Credential: $INTERNAL_CREDENTIAL"
+```
+
+`POST /internal/tick` requires the internal credential (a bearer token is also
+accepted), and repeating it is safe: each scheduled window is enqueued once and
+claimed work runs once.
 
 ## Error envelope
 

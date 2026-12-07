@@ -214,6 +214,57 @@ func markFailed(ctx context.Context, q executor, userID, reason string) error {
 	return nil
 }
 
+// RetryFailedProvisioning re-provisions the Salary Accounts whose last attempt
+// failed, and the ones stuck pending past a short grace period (a process that
+// died mid-provision). The hourly lifecycle job calls it. One account that
+// fails again does not stop the rest; its own status records the failure.
+func (s *Store) RetryFailedProvisioning(ctx context.Context, payment provider.PaymentProvider, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT sa.user_id, u.email
+		 FROM salary_accounts sa
+		 JOIN users u ON u.id = sa.user_id
+		 WHERE sa.status = $1
+		    OR (sa.status = $2 AND sa.updated_at <= now() - interval '10 minutes')
+		 ORDER BY sa.updated_at, sa.user_id
+		 LIMIT $3`,
+		string(provider.SalaryAccountFailed), string(provider.SalaryAccountPending), limit)
+	if err != nil {
+		return 0, fmt.Errorf("salary: list failed provisioning: %w", err)
+	}
+	type target struct {
+		userID string
+		email  string
+	}
+	targets := []target{}
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.userID, &t.email); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("salary: scan failed provisioning: %w", err)
+		}
+		targets = append(targets, t)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("salary: failed provisioning: %w", err)
+	}
+	rows.Close()
+
+	retried := 0
+	for _, t := range targets {
+		if _, err := s.Retry(ctx, payment, t.userID, t.email); err != nil {
+			// The account's own status records the failure; the next hourly
+			// sweep tries again.
+			continue
+		}
+		retried++
+	}
+	return retried, nil
+}
+
 // Get returns the user's Salary Account.
 func (s *Store) Get(ctx context.Context, userID string) (*Account, error) {
 	return get(ctx, s.pool, userID)

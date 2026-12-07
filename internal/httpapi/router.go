@@ -18,6 +18,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
 	"github.com/FREE-TECH01/Paysplit-app/internal/history"
 	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
+	"github.com/FREE-TECH01/Paysplit-app/internal/jobs"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
@@ -58,6 +59,11 @@ type Dependencies struct {
 	// configured. The payment callback route is only mounted when one is.
 	PaymentWebhookSecretSet bool
 	WebhookSecretSet        bool
+	// InternalCredential authenticates POST /internal/tick. The route is
+	// only mounted when it is set and a job runner is supplied.
+	InternalCredential string
+	// Jobs is the background worker the internal tick wakes.
+	Jobs *jobs.Runner
 }
 
 // New builds the application router. It returns an error when a required
@@ -111,6 +117,8 @@ func New(deps Dependencies) (http.Handler, error) {
 	api.paymentSigner, _ = deps.PaymentProvider.(provider.WebhookSigner)
 	api.webhookSecretSet = deps.WebhookSecretSet
 	api.paymentWebhookSecretSet = deps.PaymentWebhookSecretSet
+	api.internalCredential = deps.InternalCredential
+	api.jobs = deps.Jobs
 	if deps.Pool != nil {
 		if deps.VerificationProvider == nil {
 			return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
@@ -135,6 +143,13 @@ func New(deps Dependencies) (http.Handler, error) {
 
 	router.Get("/healthz", api.health)
 	router.Get("/readyz", api.ready)
+
+	// An external cron wakes the worker here (spec §15). Without a
+	// credential the route does not exist, so no unauthenticated caller can
+	// drive background work.
+	if api.jobs != nil && api.internalCredential != "" {
+		router.Post("/internal/tick", api.handleInternalTick)
+	}
 
 	if api.store != nil && api.jwtSecret != "" {
 		api.authRoutes(router)
@@ -203,6 +218,10 @@ type api struct {
 	notifications *notifications.Store
 	// admin reads platform data and owns Salary Pay-ins (issue 16).
 	admin *admin.Store
+	// jobs is the background worker; an external cron wakes it through
+	// POST /internal/tick (issue 17).
+	jobs               *jobs.Runner
+	internalCredential string
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations destinationChecker

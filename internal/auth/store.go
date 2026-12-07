@@ -479,6 +479,17 @@ func (s *Store) Refresh(ctx context.Context, rawToken string) (*Session, string,
 	return nil, "", fmt.Errorf("%w: session was revoked", ErrTokenReuse)
 }
 
+// CleanupSessions removes sessions whose refresh window has expired and
+// returns how many it removed. The daily lifecycle job calls it; expired
+// sessions are refused even between cleanups.
+func (s *Store) CleanupSessions(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= now()`)
+	if err != nil {
+		return 0, fmt.Errorf("auth: cleanup sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Logout revokes the session. It is idempotent.
 func (s *Store) Logout(ctx context.Context, sessionID string) error {
 	if _, err := s.pool.Exec(ctx,

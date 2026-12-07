@@ -24,6 +24,7 @@ func validProductionEnv() map[string]string {
 		"JWT_SECRET":           strongJWTSecret,
 		"ENCRYPTION_KEY":       strongKeyBase64,
 		"ALLOW_FAKE_PROVIDERS": "true",
+		"INTERNAL_CREDENTIAL":  "internal-credential-0123456789",
 	}
 }
 
@@ -181,6 +182,13 @@ func TestProductionRefusesDevelopmentSecrets(t *testing.T) {
 				delete(m, "ALLOW_FAKE_PROVIDERS")
 			},
 			wantSub: "ALLOW_FAKE_PROVIDERS",
+		},
+		{
+			name: "missing internal credential",
+			mutate: func(m map[string]string) {
+				delete(m, "INTERNAL_CREDENTIAL")
+			},
+			wantSub: "INTERNAL_CREDENTIAL",
 		},
 	}
 

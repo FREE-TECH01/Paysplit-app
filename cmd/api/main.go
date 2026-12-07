@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,13 +11,24 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
+	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
+	"github.com/FREE-TECH01/Paysplit-app/internal/beneficiaries"
+	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
 	"github.com/FREE-TECH01/Paysplit-app/internal/config"
 	"github.com/FREE-TECH01/Paysplit-app/internal/database"
 	"github.com/FREE-TECH01/Paysplit-app/internal/httpapi"
+	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
+	"github.com/FREE-TECH01/Paysplit-app/internal/jobs"
 	"github.com/FREE-TECH01/Paysplit-app/internal/logging"
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
+	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/providers"
+	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
+	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 )
 
 func main() {
@@ -74,11 +86,17 @@ func run() error {
 		logger.Info("admin account seeded", "admin_email", cfg.AdminEmail)
 	}
 
-	// The notification worker delivers the email channel of the outbox. It
-	// starts before the HTTP server so a queued email is never stranded by a
-	// process that comes up but never drains the queue.
+	// The background worker runs the job queue: Transfer retries,
+	// Reconciliation, the DVA sweep, provisioning retry, reminders, the
+	// notification outbox, and lifecycle cleanup (spec §15). It starts before
+	// the HTTP server so queued work is never stranded by a process that comes
+	// up but never drains it.
 	dispatcher := notifications.NewDispatcher(pool, providerSet.Email)
-	go runNotificationWorker(ctx, dispatcher, logger)
+	runner, err := newJobRunner(pool, cfg, providerSet.Payment, dispatcher, logger)
+	if err != nil {
+		return err
+	}
+	go runJobWorker(ctx, runner, logger)
 
 	handler, err := httpapi.New(httpapi.Dependencies{
 		Logger:                  logger,
@@ -92,6 +110,8 @@ func run() error {
 		KYCMatchThreshold:       int(cfg.KYCMatchThreshold),
 		WebhookSecretSet:        cfg.VerificationWebhookSecret != "",
 		PaymentWebhookSecretSet: cfg.PaymentWebhookSecret != "",
+		InternalCredential:      cfg.InternalCredential,
+		Jobs:                    runner,
 	})
 	if err != nil {
 		return err
@@ -135,18 +155,37 @@ func run() error {
 	return nil
 }
 
-// notificationInterval is how often the worker sweeps the outbox for due
-// email rows. In-app rows are delivered by existing and need no sweep.
-const notificationInterval = time.Minute
+// newJobRunner assembles the worker's collaborators over the shared pool.
+func newJobRunner(pool *pgxpool.Pool, cfg config.Config, payment provider.PaymentProvider, dispatcher *notifications.Dispatcher, logger *slog.Logger) (*jobs.Runner, error) {
+	box, err := cipher.New(cfg.EncryptionKeyBytes())
+	if err != nil {
+		return nil, err
+	}
+	beneficiaryStore := beneficiaries.NewStore(pool, payment, box)
+	return jobs.New(pool, logger, jobs.Deps{
+		Transfers:       transfers.NewStore(pool, payment, beneficiaryStore),
+		Salary:          salary.NewStore(pool),
+		Payment:         payment,
+		SplitExecutions: splitexecutions.NewStore(pool),
+		Dispatcher:      dispatcher,
+		Auth:            auth.NewStore(pool),
+		Idempotency:     idempotency.NewStore(pool),
+		Admin:           admin.NewStore(pool),
+	}), nil
+}
 
-// runNotificationWorker drains the outbox until the process stops. A failed
-// sweep is logged and retried on the next tick; the rows stay pending, so a
-// transient database or provider failure never loses a notification.
-func runNotificationWorker(ctx context.Context, dispatcher *notifications.Dispatcher, logger *slog.Logger) {
-	ticker := time.NewTicker(notificationInterval)
+// jobInterval is how often the in-process worker wakes. The external cron at
+// POST /internal/tick is an additional wake-up, not the only one.
+const jobInterval = 30 * time.Second
+
+// runJobWorker ticks the scheduler and worker until the process stops. A
+// failed tick is logged and retried on the next one; claimed work stays in the
+// queue, so a transient database or provider failure loses nothing.
+func runJobWorker(ctx context.Context, runner *jobs.Runner, logger *slog.Logger) {
+	ticker := time.NewTicker(jobInterval)
 	defer ticker.Stop()
 	for {
-		deliverDue(ctx, dispatcher, logger)
+		runJobTick(ctx, runner, logger)
 		select {
 		case <-ctx.Done():
 			return
@@ -155,13 +194,21 @@ func runNotificationWorker(ctx context.Context, dispatcher *notifications.Dispat
 	}
 }
 
-func deliverDue(ctx context.Context, dispatcher *notifications.Dispatcher, logger *slog.Logger) {
-	sent, err := dispatcher.DeliverDue(ctx, time.Now(), 50)
+func runJobTick(ctx context.Context, runner *jobs.Runner, logger *slog.Logger) {
+	summary, err := runner.Tick(ctx, time.Now().UTC())
 	if err != nil {
-		logger.Error("notification delivery sweep failed", "error", err)
+		if ctx.Err() == nil {
+			logger.Error("background tick failed", "error_type", fmt.Sprintf("%T", err))
+		}
 		return
 	}
-	if sent > 0 {
-		logger.Info("notifications delivered", "sent", sent)
+	if summary.Scheduled > 0 || summary.Claimed > 0 {
+		logger.Info("background tick",
+			"scheduled", summary.Scheduled,
+			"claimed", summary.Claimed,
+			"succeeded", summary.Succeeded,
+			"failed", summary.Failed,
+			"dead", summary.Dead,
+		)
 	}
 }
