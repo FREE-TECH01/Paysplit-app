@@ -143,6 +143,8 @@ func New(deps Dependencies) (http.Handler, error) {
 
 	router.Get("/healthz", api.health)
 	router.Get("/readyz", api.ready)
+	router.Get("/docs", api.swaggerUI)
+	router.Get("/openapi.yaml", api.serveOpenAPI)
 
 	// An external cron wakes the worker here (spec §15). Without a
 	// credential the route does not exist, so no unauthenticated caller can
@@ -238,6 +240,14 @@ type api struct {
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *api) swaggerUI(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, "/home/freedom/Desktop/my-projects/Paysplit-app/docs/swagger-ui.html")
+}
+
+func (a *api) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, "/home/freedom/Desktop/my-projects/Paysplit-app/openapi.yaml")
 }
 
 func (a *api) ready(w http.ResponseWriter, r *http.Request) {

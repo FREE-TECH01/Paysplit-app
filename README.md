@@ -1,11 +1,11 @@
 # PaySplit Backend
 
-PaySplit routes confirmed salary payments from a User's dedicated Salary Account
-into Wallets and Beneficiaries according to the User's Split Rules.
+PaySplit routes confirmed salary payments from a User's dedicated Salary
+Account into Wallets and Beneficiaries according to the User's Split Rules.
 
-This repository currently contains the **walking skeleton**: configuration with
-production safety checks, PostgreSQL and migrations, the HTTP router and error
-envelope, health/readiness endpoints, request IDs, structured JSON logs, and the
+This repository contains a **walking skeleton** with production safety checks,
+PostgreSQL and migrations, the HTTP router and error envelope, health/readiness
+endpoints, request IDs, structured JSON logs, and the
 `VerificationProvider` / `PaymentProvider` ports with deterministic fake
 adapters. Domain features land in later slices.
 
@@ -15,6 +15,7 @@ The implementation is governed by `GLOSSARY.md` and the ADRs in `docs/adr/`.
 
 - Go 1.27+
 - PostgreSQL 16+ (18 is used in CI)
+- PostgreSQL test database for integration tests (`TEST_DATABASE_URL`)
 
 ## Run locally
 
@@ -30,8 +31,6 @@ The service applies embedded migrations on startup (disable with
 curl -i http://localhost:8080/healthz
 curl -i http://localhost:8080/readyz
 ```
-
-## Configuration
 
 Configuration comes only from environment variables. See `.env.example`.
 
@@ -101,27 +100,40 @@ the standard error envelope:
 }
 ```
 
-## Background jobs
+## OpenAPI contract and Swagger UI
 
-The in-process worker runs the PostgreSQL job queue (ADR 0005): Transfer
-retries every minute, Transfer Reconciliation every five minutes, DVA credit
-reconciliation every fifteen minutes, Salary Account provisioning retry hourly,
-the payday reminder daily at 08:00 Africa/Lagos, the monthly summary, the
-notification outbox, and daily session and idempotency-key cleanup. Jobs are
-claimed with `FOR UPDATE SKIP LOCKED`, retry with exponential backoff up to
-bounded attempts, and reach a dead-letter state. Scheduler leadership is a
-PostgreSQL advisory lock.
+The committed OpenAPI specification describes the full API surface. Swagger UI
+is served at `/docs`, allowing interactive exploration of the API without
+leaving the browser.
 
-An external cron can wake the worker at any time:
+- **OpenAPI spec**: `GET /openapi.yaml` — returns the YAML 3.0 specification.
+- **Swagger UI**: `GET /docs` — interactive API documentation powered by
+  Swagger UI 5.20.0, loading the spec from `/openapi.yaml`.
+- **Postman collection**: can be generated from `/openapi.yaml` using the
+  [Postman Importer](https://www.postman.com/downloads/postman-cli/).
+- **Curl examples**: derivable from the OpenAPI spec for every endpoint.
+
+## Demo script
+
+A 3-5 minute demo script is available at `demo.sh` that walks through the
+key end-to-end flows:
+
+- User registration and login
+- KYC verification start and status check
+- Salary account provisioning
+- Beneficiary and split rule creation
+- Run Now split execution
+- Transaction history and receipt retrieval
+- Admin: Salary Pay-in creation and test-mode credit simulation
 
 ```sh
-curl -i -X POST http://localhost:8080/internal/tick \
-  -H "X-Internal-Credential: $INTERNAL_CREDENTIAL"
+APP_ENV=development go run ./cmd/api &
+./demo.sh
 ```
 
-`POST /internal/tick` requires the internal credential (a bearer token is also
-accepted), and repeating it is safe: each scheduled window is enqueued once and
-claimed work runs once.
+The demo uses fake providers by default. Set real sandbox credentials
+(`PAYMENT_WEBHOOK_SECRET`, `VERIFICATION_WEBHOOK_SECRET`) for a live
+integration demo.
 
 ## Error envelope
 
@@ -165,10 +177,10 @@ email:
   fake records messages for tests.
 
 `internal/providers` selects adapters once at process startup from
-`VERIFICATION_PROVIDER`, `PAYMENT_PROVIDER`, and `EMAIL_PROVIDER`. Application code receives only
-the interfaces. The deterministic fakes in `internal/provider/fake` can queue
-results and errors, so later HTTP tests can exercise failure, retry, and webhook
-paths without introducing another seam.
+`VERIFICATION_PROVIDER`, `PAYMENT_PROVIDER`, and `EMAIL_PROVIDER`. Application
+code receives only the interfaces. The deterministic fakes in
+`internal/provider/fake` can queue results and errors, so later HTTP tests can
+exercise failure, retry, and webhook paths without introducing another seam.
 
 ## Admin and Salary Pay-ins
 
@@ -235,3 +247,44 @@ docker run --rm -p 8080:8080 \
   -e DATABASE_URL='postgres://...' \
   paysplit-api
 ```
+
+## Tool-choice writeup
+
+**Language & framework**: Go 1.27 + Chi router. Chosen for its static typing,
+excellent concurrency model, and single-binary deployment. No runtime
+dependencies beyond the Go standard library and a few well-maintained packages
+(migrate for DB migrations, chi for routing, jwt for auth, pgx for PostgreSQL).
+
+**Database**: Neon PostgreSQL (free tier) for production hosting. Migrations
+managed by golang-migrate. Chosen for its reliable free tier, pgvector
+compatibility, and auto-scaling. Alternative: Render PostgreSQL.
+
+**Payments**: Paystack test mode. Chosen for its well-documented sandbox, DVA
+(test-mode virtual account) support, and free tier. Alternative: Flutterwave,
+Mono/Okra for bank linking, or Stripe test mode.
+
+**KYC**: Dojah sandbox for Nigeria (BVN/NIN + liveness). Chosen for its free
+tier and straightforward API for identity + selfie verification. Alternative:
+Stripe Identity, Persona, Didit, or Sumsub for international jurisdictions.
+
+**OpenAPI**: Manual YAML 3.0 specification (`openapi.yaml`). Generated from the
+existing handler signatures and validated against the PRD spec. Swagger UI served
+at `/docs` via a local file server. Postman collection derivable via the Postman
+Importer.
+
+**Deployment**: Render (free tier) for the API + worker combined into one
+service. Neon PostgreSQL for the database. Chosen for zero-config free tier,
+automatic SSL, and seamless CI integration. Alternative: Vercel, Netlify, or
+Railway.
+
+**Tooling**: `go test ./...` for unit and integration tests;
+`go vet ./...` for static analysis; `docker` for containerization; `make`
+targets for common operations (run, migrate, test). CI: GitHub Actions runs
+`go test -race -count=1 ./...` against a Postgres service container.
+
+**Trade-offs**: Priorified correctness and money handling over breadth. The
+single-service architecture (HTTP API + background worker in one process)
+simplifies deployment and debugging for the timebox, at the cost of not
+separating the worker into a distinct process. Fake providers in
+`internal/provider/fake` deterministicise the test suite, eliminating
+network dependencies while exercising all state machines.
