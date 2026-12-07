@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 )
 
 // Sentinel errors. Use IsConflict, IsNotFound, and IsInvalidCredentials to
@@ -185,6 +187,16 @@ func (s *Store) Register(ctx context.Context, firstName, lastName, email, passwo
 		outboxID, normalized, string(payload)); err != nil {
 		return nil, "", fmt.Errorf("auth: queue verification email: %w", err)
 	}
+	// The matrix's welcome/verify notice, written in the registration
+	// transaction so the account and its email commit together (spec §13).
+	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventWelcome, UserID: userID,
+		Title:        "Welcome to PaySplit",
+		Body:         "Welcome! Verify your email address to activate your account and start splitting your salary. Verification token: " + token,
+		OccurrenceID: userID,
+	}); err != nil {
+		return nil, "", err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, "", fmt.Errorf("auth: commit registration: %w", err)
@@ -296,6 +308,16 @@ func (s *Store) ResendVerification(ctx context.Context, email string) (string, e
 		outboxID, normalized, string(payload)); err != nil {
 		return "", fmt.Errorf("auth: queue verification email: %w", err)
 	}
+	// A resend is a new occurrence (the fresh token), so it is not swallowed
+	// by the earlier welcome row's deduplication (story 98).
+	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventWelcome, UserID: userID,
+		Title:        "Verify your email",
+		Body:         "Verify your email address to activate your PaySplit account. Verification token: " + token,
+		OccurrenceID: tokenID,
+	}); err != nil {
+		return "", err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("auth: commit resend: %w", err)
@@ -354,8 +376,14 @@ func (s *Store) Login(ctx context.Context, email, password string) (*Session, *U
 		sessionID, HashToken(raw)); err != nil {
 		return nil, nil, "", fmt.Errorf("auth: record refresh token: %w", err)
 	}
-	if err := notify(ctx, tx, user.ID, "new_login", "New login",
-		"A new session started on your account. If this was not you, change your password."); err != nil {
+	// The event matrix's New login / security alert row, written through the
+	// outbox in the session's transaction (spec §13). The session is the
+	// occurrence: a second login is a new alert, a redelivered one is not.
+	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventSecurityAlert, UserID: user.ID,
+		Title: "New login", Body: "A new session started on your account. If this was not you, change your password.",
+		OccurrenceID: sessionID,
+	}); err != nil {
 		return nil, nil, "", err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,6 +18,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/dblock"
 	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitrules"
 	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 	"github.com/FREE-TECH01/Paysplit-app/internal/wallets"
@@ -283,6 +285,9 @@ func (s *Store) runExecution(ctx context.Context, tx pgx.Tx, trigger, paymentID,
 		executionID, status, failureReason); err != nil {
 		return nil, fmt.Errorf("splitexecutions: finalize execution: %w", err)
 	}
+	if err := notifyExecution(ctx, tx, executionID, userID, status, failureReason); err != nil {
+		return nil, err
+	}
 	return s.load(ctx, tx, executionID)
 }
 
@@ -366,6 +371,7 @@ type Execution struct {
 	Currency        string
 	Status          string
 	FailureReason   string
+	CreatedAt       time.Time
 	Allocations     []*Allocation
 }
 
@@ -394,11 +400,11 @@ type Allocation struct {
 func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execution, error) {
 	execution := &Execution{}
 	err := tx.QueryRow(ctx,
-		`SELECT id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status, failure_reason
+		`SELECT id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status, failure_reason, created_at
 		 FROM split_executions WHERE id = $1`,
 		executionID).Scan(&execution.ID, &execution.SalaryPaymentID, &execution.UserID,
 		&execution.Trigger, &execution.BaseAmountMinor, &execution.Currency,
-		&execution.Status, &execution.FailureReason)
+		&execution.Status, &execution.FailureReason, &execution.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("splitexecutions: load execution: %w", err)
 	}
@@ -561,4 +567,55 @@ func insertAllocation(ctx context.Context, tx pgx.Tx, userID string, alloc *Allo
 		return fmt.Errorf("splitexecutions: insert allocation: %w", err)
 	}
 	return nil
+}
+
+// notifyExecution writes the event matrix's split-outcome rows inside the
+// run's transaction (spec §13: Split completed / partial / failed are
+// optional in-app alerts; Insufficient funds is an optional in-app alert for
+// rules skipped without funding). The execution is the occurrence, so a
+// retried run does not notify twice (story 98).
+func notifyExecution(ctx context.Context, tx pgx.Tx, executionID, userID, status, failureReason string) error {
+	rows, err := tx.Query(ctx,
+		`SELECT count(*) FROM split_allocations
+		 WHERE split_execution_id = $1 AND status = 'skipped' AND skip_reason = 'insufficient_funds'`,
+		executionID)
+	if err != nil {
+		return fmt.Errorf("splitexecutions: count skipped allocations: %w", err)
+	}
+	skipped := 0
+	for rows.Next() {
+		if err := rows.Scan(&skipped); err != nil {
+			rows.Close()
+			return fmt.Errorf("splitexecutions: scan skipped count: %w", err)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("splitexecutions: count skipped allocations: %w", err)
+	}
+	if skipped > 0 {
+		if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+			EventKey: notifications.EventInsufficientFunds, UserID: userID,
+			Title: "Some splits were skipped", Body: "Some of your splits did not have enough funds this time. Your remaining salary stays in your account.",
+			OccurrenceID: executionID,
+		}); err != nil {
+			return err
+		}
+	}
+
+	eventKey := notifications.EventSplitCompleted
+	title, body := "Split completed", "Your salary splits completed successfully."
+	switch status {
+	case StatusPartiallyCompleted:
+		eventKey = notifications.EventSplitPartial
+		title, body = "Split partially completed", "Some of your salary splits completed and others were skipped or failed."
+	case StatusFailed:
+		eventKey = notifications.EventSplitFailed
+		title, body = "Split failed", "None of your salary splits could be funded this time."
+	}
+	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: eventKey, UserID: userID,
+		Title: title, Body: body,
+		OccurrenceID: executionID,
+	})
 }

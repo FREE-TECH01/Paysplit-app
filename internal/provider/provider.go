@@ -179,3 +179,19 @@ type PaymentProvider interface {
 	LookupTransfer(ctx context.Context, reference string) (TransferResult, error)
 	ParseWebhook(ctx context.Context, headers http.Header, body []byte) (PaymentEvent, error)
 }
+
+// EmailMessage is one transactional email the notifications worker sends.
+// IdempotencyKey lets the provider deduplicate a redelivered send, so a
+// retry can never reach the recipient twice (spec §13).
+type EmailMessage struct {
+	To             string
+	Subject        string
+	Body           string
+	IdempotencyKey string
+}
+
+// EmailProvider sends transactional email. The Resend adapter is the real
+// implementation; the fake is the deterministic default for tests.
+type EmailProvider interface {
+	SendEmail(ctx context.Context, message EmailMessage) error
+}

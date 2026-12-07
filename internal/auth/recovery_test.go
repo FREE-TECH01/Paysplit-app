@@ -146,11 +146,11 @@ func TestLoginCreatesNotification(t *testing.T) {
 
 	var count int
 	if err := store.Pool().QueryRow(ctx,
-		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'new_login'`, user.ID).Scan(&count); err != nil {
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'security_alert'`, user.ID).Scan(&count); err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
 	if count != 1 {
-		t.Errorf("new_login notifications = %d, want 1", count)
+		t.Errorf("security_alert notifications = %d, want 1", count)
 	}
 	_ = session
 }

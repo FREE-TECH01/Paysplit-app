@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 )
 
 // PasswordResetTokenTTL bounds how long a reset link stays usable.
@@ -18,20 +20,6 @@ const PasswordResetTokenTTL = time.Hour
 
 // ResetPasswordTokenBytes is the entropy of a generated reset token.
 const ResetPasswordTokenBytes = 32
-
-// notify records an in-app notification inside tx.
-func notify(ctx context.Context, tx pgx.Tx, userID, notifType, title, body string) error {
-	id, err := newID("ntf_")
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO notifications (id, user_id, type, title, body) VALUES ($1, $2, $3, $4, $5)`,
-		id, userID, notifType, title, body); err != nil {
-		return fmt.Errorf("auth: record notification: %w", err)
-	}
-	return nil
-}
 
 // RequestPasswordReset queues a reset email and returns the raw token. For
 // unknown emails it returns an empty token and queues nothing, so callers
@@ -141,8 +129,15 @@ func (s *Store) ResetPassword(ctx context.Context, token, newPassword string) er
 		`UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
 		return fmt.Errorf("auth: revoke sessions: %w", err)
 	}
-	if err := notify(ctx, tx, userID, "password_reset", "Password reset",
-		"Your password was reset. If this was not you, contact support."); err != nil {
+	// A password reset is a mandatory security notice: it ignores
+	// preferences and goes through the matrix in this transaction. The
+	// consumed token identifies the occurrence, so a retry is deduplicated
+	// without silencing a later reset.
+	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventSecurityAlert, UserID: userID,
+		Title: "Password reset", Body: "Your password was reset. If this was not you, contact support.",
+		OccurrenceID: "password_reset:" + digest,
+	}); err != nil {
 		return err
 	}
 
@@ -191,8 +186,11 @@ func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, new
 		userID, keepSessionID); err != nil {
 		return fmt.Errorf("auth: revoke other sessions: %w", err)
 	}
-	if err := notify(ctx, tx, userID, "password_change", "Password changed",
-		"Your password was changed. If this was not you, contact support."); err != nil {
+	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventSecurityAlert, UserID: userID,
+		Title: "Password changed", Body: "Your password was changed. If this was not you, contact support.",
+		OccurrenceID: "password_change:" + keepSessionID,
+	}); err != nil {
 		return err
 	}
 

@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewSelectsDeterministicFakeAdapters(t *testing.T) {
-	set, err := providers.New(providers.Options{Verification: "fake", Payment: "fake"})
+	set, err := providers.New(providers.Options{Verification: "fake", Payment: "fake", Email: "fake"})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -45,8 +45,8 @@ func TestNewRejectsUnavailableAdapters(t *testing.T) {
 		name    string
 		options providers.Options
 	}{
-		{name: "unknown verification adapter", options: providers.Options{Verification: "unknown", Payment: "fake"}},
-		{name: "unknown payment adapter", options: providers.Options{Verification: "fake", Payment: "unknown"}},
+		{name: "unknown verification adapter", options: providers.Options{Verification: "unknown", Payment: "fake", Email: "fake"}},
+		{name: "unknown payment adapter", options: providers.Options{Verification: "fake", Payment: "unknown", Email: "fake"}},
 		{name: "real adapters not implemented", options: providers.Options{Verification: "dojah", Payment: "paystack"}},
 	}
 

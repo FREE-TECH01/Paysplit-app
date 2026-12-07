@@ -19,6 +19,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
 	"github.com/FREE-TECH01/Paysplit-app/internal/kyc"
 	"github.com/FREE-TECH01/Paysplit-app/internal/ledger"
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 	"github.com/FREE-TECH01/Paysplit-app/internal/salary"
 	"github.com/FREE-TECH01/Paysplit-app/internal/splitexecutions"
@@ -94,6 +95,7 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.splitexecutions = splitexecutions.NewStore(deps.Pool)
 		api.transfers = transfers.NewStore(deps.Pool, deps.PaymentProvider, api.beneficiaries)
 		api.history = history.NewStore(deps.Pool)
+		api.notifications = notifications.NewStore(deps.Pool)
 		// Split Rules are the real Split Rule claims on Wallets and
 		// Beneficiaries; the delete guards consult them (issues 08, 09).
 		api.destinations = api.splitrules
@@ -152,6 +154,9 @@ func New(deps Dependencies) (http.Handler, error) {
 	if api.history != nil {
 		api.historyRoutes(router)
 	}
+	if api.notifications != nil {
+		api.notificationRoutes(router)
+	}
 	if api.transfers != nil {
 		api.transferRoutes(router)
 	}
@@ -183,6 +188,9 @@ type api struct {
 	// history projects the Ledger into the User's transaction history,
 	// receipts, and CSV statements (issue 14).
 	history *history.Store
+	// notifications is the transactional outbox: the in-app feed and the
+	// preference list (issue 15).
+	notifications *notifications.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations            destinationChecker

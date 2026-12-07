@@ -809,14 +809,16 @@ func TestTransferFailedWebhookRaisesANotification(t *testing.T) {
 		t.Fatalf("ApplyWebhook() error = %v", err)
 	}
 
+	// The matrix event writes both channels: one email row for the worker
+	// and one in-app row (spec §13: Failed Transfer is email yes, in-app yes).
 	var count int
 	if err := f.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'transfer_failed'`,
 		userID).Scan(&count); err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("transfer_failed notifications = %d, want 1", count)
+	if count != 2 {
+		t.Errorf("transfer_failed notifications = %d, want 2 (email + in-app)", count)
 	}
 }
 
@@ -837,13 +839,15 @@ func TestTransferTerminalFailureRaisesANotification(t *testing.T) {
 		t.Fatalf("Initiate() error = %v", err)
 	}
 
+	// The matrix event writes both channels: one email row for the worker
+	// and one in-app row (spec §13: Failed Transfer is email yes, in-app yes).
 	var count int
 	if err := f.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'transfer_failed'`,
 		userID).Scan(&count); err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("transfer_failed notifications = %d, want 1", count)
+	if count != 2 {
+		t.Errorf("transfer_failed notifications = %d, want 2 (email + in-app)", count)
 	}
 }

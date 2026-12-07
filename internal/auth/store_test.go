@@ -48,6 +48,38 @@ func TestRegisterCreatesUserAndQueuesVerificationEmail(t *testing.T) {
 	}
 }
 
+// TestRegisterWritesTheWelcomeNotice covers the matrix's welcome/verify row:
+// registration writes both channels in the same transaction as the account.
+func TestRegisterWritesTheWelcomeNotice(t *testing.T) {
+	store := newStore(t)
+	if _, _, err := store.Register(t.Context(), "Ada", "Lovelace", "ada@example.com", "correct-horse-12"); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	var email, inApp int
+	if err := store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FILTER (WHERE channel = 'email'),
+		        count(*) FILTER (WHERE channel = 'in_app')
+		 FROM notifications WHERE type = 'welcome'`).Scan(&email, &inApp); err != nil {
+		t.Fatalf("read welcome rows: %v", err)
+	}
+	if email != 1 || inApp != 1 {
+		t.Errorf("welcome email/in-app rows = %d/%d, want 1/1", email, inApp)
+	}
+
+	// A resend is a fresh occurrence, so it is not deduplicated away.
+	if _, err := store.ResendVerification(t.Context(), "ada@example.com"); err != nil {
+		t.Fatalf("ResendVerification() error = %v", err)
+	}
+	if err := store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE type = 'welcome' AND channel = 'email'`).Scan(&email); err != nil {
+		t.Fatalf("count welcome email rows: %v", err)
+	}
+	if email != 2 {
+		t.Errorf("welcome email rows after resend = %d, want 2", email)
+	}
+}
+
 func TestRegisterRejectsDuplicateEmail(t *testing.T) {
 	store := newStore(t)
 	ctx := t.Context()

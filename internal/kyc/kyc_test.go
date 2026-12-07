@@ -209,6 +209,49 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 	}
 }
 
+// TestVerificationResultWritesTheMatrixNotice covers the verification-result
+// row: a pending attempt writes nothing, the decided webhook writes both
+// channels once, and a duplicate delivery does not add rows (spec §13).
+func TestVerificationResultWritesTheMatrixNotice(t *testing.T) {
+	store, verification, userID := newFixture(t)
+	ctx := t.Context()
+
+	verification.QueueResult(provider.VerificationResult{
+		ProviderReference: "dojah-result",
+		Status:            provider.VerificationPendingReview,
+	})
+	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if got := notificationCount(t, store, userID, "verification_result"); got != 0 {
+		t.Fatalf("notifications before a decision = %d, want 0", got)
+	}
+
+	if _, err := store.ApplyWebhook(ctx, "dojah-result", provider.VerificationApproved, ""); err != nil {
+		t.Fatalf("ApplyWebhook() error = %v", err)
+	}
+	if got := notificationCount(t, store, userID, "verification_result"); got != 2 {
+		t.Errorf("notifications after approval = %d, want 2 (email + in-app)", got)
+	}
+
+	if _, err := store.ApplyWebhook(ctx, "dojah-result", provider.VerificationApproved, ""); err != nil {
+		t.Fatalf("duplicate ApplyWebhook() error = %v", err)
+	}
+	if got := notificationCount(t, store, userID, "verification_result"); got != 2 {
+		t.Errorf("notifications after duplicate = %d, want 2 (deduplicated)", got)
+	}
+}
+
+func notificationCount(t *testing.T, store *kyc.Store, userID, kind string) int {
+	t.Helper()
+	var count int
+	if err := store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = $2`, userID, kind).Scan(&count); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	return count
+}
+
 func TestWebhookRejectsUnknownStatus(t *testing.T) {
 	store, verification, userID := newFixture(t)
 	ctx := t.Context()

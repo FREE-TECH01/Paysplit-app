@@ -343,3 +343,26 @@ func (f *Payment) ParseWebhook(ctx context.Context, headers http.Header, body []
 	}
 	return event, nil
 }
+
+// Email is the deterministic EmailProvider for tests: it records every
+// message and can be told to fail the first N sends.
+type Email struct {
+	mu       sync.Mutex
+	Sent     []provider.EmailMessage
+	Failures int
+}
+
+// NewEmail builds an Email fake that succeeds.
+func NewEmail() *Email { return &Email{} }
+
+// SendEmail records the message, or fails while the failure budget lasts.
+func (e *Email) SendEmail(_ context.Context, message provider.EmailMessage) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.Failures > 0 {
+		e.Failures--
+		return errors.New("fake email: provider unavailable")
+	}
+	e.Sent = append(e.Sent, message)
+	return nil
+}

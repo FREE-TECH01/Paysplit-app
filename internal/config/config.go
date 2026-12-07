@@ -67,6 +67,9 @@ type Config struct {
 
 	VerificationProvider      string
 	PaymentProvider           string
+	EmailProvider             string
+	ResendAPIKey              string
+	EmailFrom                 string
 	AllowFakeProviders        bool
 	VerificationWebhookSecret string
 	PaymentWebhookSecret      string
@@ -94,6 +97,7 @@ func Load(getenv func(string) string) (Config, error) {
 		LogLevel:             "info",
 		VerificationProvider: "fake",
 		PaymentProvider:      "fake",
+		EmailProvider:        "fake",
 		AllowFakeProviders:   false,
 		ShutdownTimeout:      10 * time.Second,
 		ReadinessTimeout:     2 * time.Second,
@@ -106,6 +110,9 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.LogLevel = strings.ToLower(stringFromEnv(getenv, "LOG_LEVEL", cfg.LogLevel))
 	cfg.VerificationProvider = strings.ToLower(stringFromEnv(getenv, "VERIFICATION_PROVIDER", cfg.VerificationProvider))
 	cfg.PaymentProvider = strings.ToLower(stringFromEnv(getenv, "PAYMENT_PROVIDER", cfg.PaymentProvider))
+	cfg.EmailProvider = strings.ToLower(stringFromEnv(getenv, "EMAIL_PROVIDER", cfg.EmailProvider))
+	cfg.ResendAPIKey = strings.TrimSpace(getenv("RESEND_API_KEY"))
+	cfg.EmailFrom = strings.TrimSpace(getenv("EMAIL_FROM"))
 
 	var err error
 	if cfg.DatabaseMaxConns, err = int32FromEnv(getenv, "DB_MAX_CONNS", cfg.DatabaseMaxConns); err != nil {
@@ -187,6 +194,19 @@ func (c Config) validate() error {
 	case "fake", "paystack":
 	default:
 		return fmt.Errorf("config: PAYMENT_PROVIDER must be one of fake, paystack; got %q", c.PaymentProvider)
+	}
+	switch c.EmailProvider {
+	case "fake", "resend":
+	default:
+		return fmt.Errorf("config: EMAIL_PROVIDER must be one of fake, resend; got %q", c.EmailProvider)
+	}
+	if c.EmailProvider == "resend" {
+		if c.ResendAPIKey == "" {
+			return fmt.Errorf("config: EMAIL_PROVIDER=resend needs RESEND_API_KEY")
+		}
+		if c.EmailFrom == "" {
+			return fmt.Errorf("config: EMAIL_PROVIDER=resend needs EMAIL_FROM")
+		}
 	}
 
 	key, err := decodeEncryptionKey(c.EncryptionKey)
@@ -335,6 +355,7 @@ func (c Config) Redacted() string {
 		"log_level":             c.LogLevel,
 		"verification_provider": c.VerificationProvider,
 		"payment_provider":      c.PaymentProvider,
+		"email_provider":        c.EmailProvider,
 		"allow_fake_providers":  c.AllowFakeProviders,
 		"shutdown_timeout":      c.ShutdownTimeout.String(),
 		"readiness_timeout":     c.ReadinessTimeout.String(),

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,6 +14,7 @@ import (
 	"github.com/FREE-TECH01/Paysplit-app/internal/database"
 	"github.com/FREE-TECH01/Paysplit-app/internal/httpapi"
 	"github.com/FREE-TECH01/Paysplit-app/internal/logging"
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/providers"
 )
 
@@ -35,8 +37,12 @@ func run() error {
 	providerSet, err := providers.New(providers.Options{
 		Verification: cfg.VerificationProvider,
 		Payment:      cfg.PaymentProvider,
+		Email:        cfg.EmailProvider,
 
-		PaymentWebhookSecret: cfg.PaymentWebhookSecret,
+		VerificationWebhookSecret: cfg.VerificationWebhookSecret,
+		PaymentWebhookSecret:      cfg.PaymentWebhookSecret,
+		ResendAPIKey:              cfg.ResendAPIKey,
+		EmailFrom:                 cfg.EmailFrom,
 	})
 	if err != nil {
 		return err
@@ -57,6 +63,12 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+
+	// The notification worker delivers the email channel of the outbox. It
+	// starts before the HTTP server so a queued email is never stranded by a
+	// process that comes up but never drains the queue.
+	dispatcher := notifications.NewDispatcher(pool, providerSet.Email)
+	go runNotificationWorker(ctx, dispatcher, logger)
 
 	handler, err := httpapi.New(httpapi.Dependencies{
 		Logger:                  logger,
@@ -111,4 +123,35 @@ func run() error {
 	}
 	logger.Info("shutdown complete")
 	return nil
+}
+
+// notificationInterval is how often the worker sweeps the outbox for due
+// email rows. In-app rows are delivered by existing and need no sweep.
+const notificationInterval = time.Minute
+
+// runNotificationWorker drains the outbox until the process stops. A failed
+// sweep is logged and retried on the next tick; the rows stay pending, so a
+// transient database or provider failure never loses a notification.
+func runNotificationWorker(ctx context.Context, dispatcher *notifications.Dispatcher, logger *slog.Logger) {
+	ticker := time.NewTicker(notificationInterval)
+	defer ticker.Stop()
+	for {
+		deliverDue(ctx, dispatcher, logger)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func deliverDue(ctx context.Context, dispatcher *notifications.Dispatcher, logger *slog.Logger) {
+	sent, err := dispatcher.DeliverDue(ctx, time.Now(), 50)
+	if err != nil {
+		logger.Error("notification delivery sweep failed", "error", err)
+		return
+	}
+	if sent > 0 {
+		logger.Info("notifications delivered", "sent", sent)
+	}
 }

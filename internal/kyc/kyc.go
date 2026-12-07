@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -270,10 +271,39 @@ func (s *Store) record(ctx context.Context, userID, idType, identifier, referenc
 		return nil, fmt.Errorf("kyc: record state: %w", err)
 	}
 
+	if err := notifyVerificationResult(ctx, tx, userID, reference, verificationID, outcome); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kyc: commit verification: %w", err)
 	}
 	return s.GetState(ctx, userID)
+}
+
+// notifyVerificationResult writes the matrix's verification-result notice in
+// the caller's transaction (spec §13). Only a decided outcome notifies; an
+// attempt still awaiting action is not a result. The provider reference is
+// the occurrence, so a retried attempt never notifies twice (story 98).
+func notifyVerificationResult(ctx context.Context, tx pgx.Tx, userID, reference, fallback, outcome string) error {
+	if outcome != string(provider.VerificationApproved) && outcome != string(provider.VerificationRejected) {
+		return nil
+	}
+	occurrence := reference
+	if occurrence == "" {
+		occurrence = fallback
+	}
+	title := "Verification approved"
+	body := "Your identity verification was approved. You can now receive salary and run splits."
+	if outcome == string(provider.VerificationRejected) {
+		title = "Verification rejected"
+		body = "Your identity verification was not approved. You can try again with corrected details."
+	}
+	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventVerificationResult, UserID: userID,
+		Title: title, Body: body,
+		OccurrenceID: occurrence + ":" + outcome,
+	})
 }
 
 // loadState reads the user's current status without opening a transaction.
@@ -348,6 +378,9 @@ func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, stat
 		 WHERE user_id = $3`,
 		string(status), reason, userID); err != nil {
 		return nil, fmt.Errorf("kyc: update state: %w", err)
+	}
+	if err := notifyVerificationResult(ctx, tx, userID, providerReference, providerReference, string(status)); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

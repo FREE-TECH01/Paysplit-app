@@ -470,11 +470,11 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 	// New-login notification exists.
 	var notifCount int
 	if err := s.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM notifications WHERE type='new_login'`).Scan(&notifCount); err != nil {
+		`SELECT count(*) FROM notifications WHERE type='security_alert'`).Scan(&notifCount); err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
 	if notifCount < 1 {
-		t.Error("new_login notifications = 0, want at least 1")
+		t.Error("security_alert notifications = 0, want at least 1")
 	}
 }
 

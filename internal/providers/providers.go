@@ -13,6 +13,7 @@ import (
 type Adapters struct {
 	Verification provider.VerificationProvider
 	Payment      provider.PaymentProvider
+	Email        provider.EmailProvider
 }
 
 // Options names the adapters to select.
@@ -24,6 +25,11 @@ type Options struct {
 	// it can never accept an unsigned event.
 	VerificationWebhookSecret string
 	PaymentWebhookSecret      string
+	// Email names the transactional email adapter (spec §13); ResendAPIKey
+	// and EmailFrom configure the Resend adapter.
+	Email        string
+	ResendAPIKey string
+	EmailFrom    string
 }
 
 // New selects the named adapters. Real sandbox adapters are added as their
@@ -37,7 +43,28 @@ func New(options Options) (Adapters, error) {
 	if err != nil {
 		return Adapters{}, err
 	}
-	return Adapters{Verification: verification, Payment: payment}, nil
+	email, err := newEmail(options)
+	if err != nil {
+		return Adapters{}, err
+	}
+	return Adapters{Verification: verification, Payment: payment, Email: email}, nil
+}
+
+func newEmail(options Options) (provider.EmailProvider, error) {
+	switch options.Email {
+	case "fake":
+		return fake.NewEmail(), nil
+	case "resend":
+		if options.ResendAPIKey == "" {
+			return nil, fmt.Errorf("providers: the resend adapter needs RESEND_API_KEY")
+		}
+		if options.EmailFrom == "" {
+			return nil, fmt.Errorf("providers: the resend adapter needs EMAIL_FROM")
+		}
+		return NewResend(options.ResendAPIKey, options.EmailFrom), nil
+	default:
+		return nil, fmt.Errorf("providers: unknown email adapter %q", options.Email)
+	}
 }
 
 func newVerification(name, webhookSecret string) (provider.VerificationProvider, error) {

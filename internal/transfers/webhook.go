@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
 )
 
@@ -182,7 +184,11 @@ func (s *Store) applyWebhookFailure(ctx context.Context, tx pgx.Tx, transfer *Tr
 	if err := markFailed(ctx, tx, transfer, reason, message); err != nil {
 		return err
 	}
-	return notifyTransferFailed(ctx, tx, transfer)
+	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey: notifications.EventTransferFailed, UserID: transfer.UserID,
+		Title: "Transfer failed", Body: "Your transfer could not be completed. Check the beneficiary's details and try again.",
+		OccurrenceID: transfer.ID + ":" + strconv.Itoa(transfer.Campaign),
+	})
 }
 
 // markFailed stops a Transfer inside the caller's transaction.
