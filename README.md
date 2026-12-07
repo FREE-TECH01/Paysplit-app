@@ -47,6 +47,9 @@ Configuration comes only from environment variables. See `.env.example`.
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `VERIFICATION_PROVIDER` | `fake` | `fake` or `dojah` (the real adapter lands in a later slice). |
 | `PAYMENT_PROVIDER` | `fake` | `fake` or `paystack` (the real adapter lands in a later slice). |
+| `EMAIL_PROVIDER` | `fake` | `fake` or `resend`. Resend needs `RESEND_API_KEY` and `EMAIL_FROM`. |
+| `RESEND_API_KEY` | _(unset)_ | Resend API key; required when `EMAIL_PROVIDER=resend`. |
+| `EMAIL_FROM` | _(unset)_ | Verified sender address; required when `EMAIL_PROVIDER=resend`. |
 | `ALLOW_FAKE_PROVIDERS` | `false` | Production refuses fake adapters unless this is explicitly `true`. |
 | `SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown budget. |
 | `READINESS_TIMEOUT` | `2s` | PostgreSQL ping budget for readiness. |
@@ -127,14 +130,17 @@ listed in the spec.
 
 ## Provider ports and fakes
 
-`internal/provider` defines the two ports from ADR 0004:
+`internal/provider` defines the provider ports from ADR 0004 plus transactional
+email:
 
 - `VerificationProvider` — identity verification and verification webhooks.
 - `PaymentProvider` — Salary Account provisioning, bank list, account
   resolution, Transfer initiation/lookup, and payment webhooks.
+- `EmailProvider` — transactional email; Resend is the real adapter, and the
+  fake records messages for tests.
 
 `internal/providers` selects adapters once at process startup from
-`VERIFICATION_PROVIDER` and `PAYMENT_PROVIDER`. Application code receives only
+`VERIFICATION_PROVIDER`, `PAYMENT_PROVIDER`, and `EMAIL_PROVIDER`. Application code receives only
 the interfaces. The deterministic fakes in `internal/provider/fake` can queue
 results and errors, so later HTTP tests can exercise failure, retry, and webhook
 paths without introducing another seam.

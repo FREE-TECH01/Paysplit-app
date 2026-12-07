@@ -186,10 +186,14 @@ func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, new
 		userID, keepSessionID); err != nil {
 		return fmt.Errorf("auth: revoke other sessions: %w", err)
 	}
+	changeID, err := newID("sal_")
+	if err != nil {
+		return err
+	}
 	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
 		EventKey: notifications.EventSecurityAlert, UserID: userID,
 		Title: "Password changed", Body: "Your password was changed. If this was not you, contact support.",
-		OccurrenceID: "password_change:" + keepSessionID,
+		OccurrenceID: "password_change:" + changeID,
 	}); err != nil {
 		return err
 	}
