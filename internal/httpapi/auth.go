@@ -61,6 +61,11 @@ func (a *api) authenticate(next http.Handler) http.Handler {
 			WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
 			return
 		}
+		if claims.Role != auth.RoleUser {
+			// An admin-scoped token must not become a User session.
+			WriteError(w, r, a.logger, Forbidden("This route is for User accounts."))
+			return
+		}
 		session, err := a.store.FindSession(r.Context(), claims.SessionID)
 		if err != nil || session.UserID != claims.Subject {
 			WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
@@ -69,6 +74,10 @@ func (a *api) authenticate(next http.Handler) http.Handler {
 		user, err := a.store.GetUserByID(r.Context(), session.UserID)
 		if err != nil {
 			WriteError(w, r, a.logger, Unauthorized("Authentication is required."))
+			return
+		}
+		if user.Role == auth.RoleAdmin {
+			WriteError(w, r, a.logger, Forbidden("This route is for User accounts."))
 			return
 		}
 		ctx := context.WithValue(r.Context(), authContextKey{}, authContext{user: user, session: session})
@@ -227,7 +236,8 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, user, refresh, err := a.store.Login(r.Context(), req.Email, req.Password)
-	if err != nil {
+	if err != nil || user.Role != auth.RoleUser {
+		// The admin account signs in only through /admin/auth/login.
 		WriteError(w, r, a.logger, Unauthorized("Invalid email or password."))
 		return
 	}
@@ -268,7 +278,7 @@ func (a *api) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Unauthorized("The refresh token is invalid or has expired."))
 		return
 	}
-	access, err := auth.MintAccessToken(a.jwtSecret, user.ID, session.ID, auth.AccessTokenTTL)
+	access, err := auth.MintAccessTokenForRole(a.jwtSecret, user.ID, session.ID, user.Role, auth.AccessTokenTTL)
 	if err != nil {
 		WriteError(w, r, a.logger, Internal(err))
 		return

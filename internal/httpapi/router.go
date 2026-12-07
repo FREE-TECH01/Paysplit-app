@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/beneficiaries"
 	"github.com/FREE-TECH01/Paysplit-app/internal/cipher"
@@ -96,12 +97,18 @@ func New(deps Dependencies) (http.Handler, error) {
 		api.transfers = transfers.NewStore(deps.Pool, deps.PaymentProvider, api.beneficiaries)
 		api.history = history.NewStore(deps.Pool)
 		api.notifications = notifications.NewStore(deps.Pool)
+		// The Admin surface reads platform data and owns Salary Pay-ins
+		// (issue 16).
+		api.admin = admin.NewStore(deps.Pool)
 		// Split Rules are the real Split Rule claims on Wallets and
 		// Beneficiaries; the delete guards consult them (issues 08, 09).
 		api.destinations = api.splitrules
 	}
 	api.verification = deps.VerificationProvider
 	api.payment = deps.PaymentProvider
+	// The test-only simulate-credit fallback needs an adapter that can sign
+	// the event it emits through the webhook handler.
+	api.paymentSigner, _ = deps.PaymentProvider.(provider.WebhookSigner)
 	api.webhookSecretSet = deps.WebhookSecretSet
 	api.paymentWebhookSecretSet = deps.PaymentWebhookSecretSet
 	if deps.Pool != nil {
@@ -131,6 +138,9 @@ func New(deps Dependencies) (http.Handler, error) {
 
 	if api.store != nil && api.jwtSecret != "" {
 		api.authRoutes(router)
+	}
+	if api.admin != nil && api.jwtSecret != "" {
+		api.adminRoutes(router)
 	}
 	if api.kyc != nil {
 		api.kycRoutes(router)
@@ -191,13 +201,18 @@ type api struct {
 	// notifications is the transactional outbox: the in-app feed and the
 	// preference list (issue 15).
 	notifications *notifications.Store
+	// admin reads platform data and owns Salary Pay-ins (issue 16).
+	admin *admin.Store
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
-	destinations            destinationChecker
-	jwtSecret               string
-	limiter                 *rateLimiter
-	verification            provider.VerificationProvider
-	payment                 provider.PaymentProvider
+	destinations destinationChecker
+	jwtSecret    string
+	limiter      *rateLimiter
+	verification provider.VerificationProvider
+	payment      provider.PaymentProvider
+	// paymentSigner signs the test-only simulate-credit event. It is nil when
+	// the selected adapter cannot sign a webhook.
+	paymentSigner           provider.WebhookSigner
 	webhookSecretSet        bool
 	paymentWebhookSecretSet bool
 }

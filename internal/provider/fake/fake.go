@@ -324,6 +324,20 @@ func (f *Payment) InitiatedReferences() []string {
 	return append([]string(nil), f.references...)
 }
 
+// SignWebhook returns the headers ParseWebhook accepts for body. The test-only
+// simulate-credit fallback uses it so the event still passes signature checks.
+func (f *Payment) SignWebhook(body []byte) http.Header {
+	f.mu.Lock()
+	secret := f.webhookSecret
+	f.mu.Unlock()
+	headers := http.Header{}
+	headers.Set("Content-Type", "application/json")
+	if secret != "" {
+		headers.Set(WebhookSignatureHeader, secret)
+	}
+	return headers
+}
+
 // ParseWebhook decodes a JSON PaymentEvent. When a webhook secret is
 // configured it also verifies the fake signature header.
 func (f *Payment) ParseWebhook(ctx context.Context, headers http.Header, body []byte) (provider.PaymentEvent, error) {

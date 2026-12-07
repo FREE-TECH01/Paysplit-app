@@ -179,6 +179,13 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Validation("The webhook body is invalid."))
 		return
 	}
+	a.processPaymentWebhook(w, r, body, false)
+}
+
+// processPaymentWebhook parses and applies one signed payment event. The real
+// webhook and the documented test-only simulate-credit fallback both enter
+// here, so a simulated credit cannot bypass signature verification.
+func (a *api) processPaymentWebhook(w http.ResponseWriter, r *http.Request, body []byte, testMode bool) {
 	event, err := a.payment.ParseWebhook(r.Context(), r.Header, body)
 	if err != nil {
 		if errors.Is(err, provider.ErrInvalidWebhookSignature) {
@@ -218,6 +225,11 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
+	// A salary credit confirming an Admin's Salary Pay-in resolves the
+	// intent before the split runs, so the Admin sees the confirmation even
+	// when there are no active rules.
+	a.confirmPayIn(r, event.Reference, receipt.ID)
+
 	// A confirmed Salary Payment triggers exactly one automatic Split
 	// Execution (spec §8, story 54). No active rules is the quiet path:
 	// the full amount simply remains Remaining Salary (story 55).
@@ -225,7 +237,22 @@ func (a *api) handlePaystackWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "salary_payment": receipt.ID})
+	payload := map[string]any{"status": "recorded", "salary_payment": receipt.ID}
+	if testMode {
+		payload["test_mode"] = true
+	}
+	WriteJSON(w, http.StatusAccepted, payload)
+}
+
+// confirmPayIn resolves the pending Salary Pay-in carrying this provider
+// reference. An ordinary salary credit that matches no Pay-in is not an error.
+func (a *api) confirmPayIn(r *http.Request, providerReference, salaryPaymentID string) {
+	if a.admin == nil {
+		return
+	}
+	if _, err := a.admin.ConfirmPayIn(r.Context(), providerReference, salaryPaymentID); err != nil {
+		a.logger.Warn("pay-in confirmation failed", "error_type", fmt.Sprintf("%T", err))
+	}
 }
 
 // retryAutomaticExecution re-runs the automatic execution for an already
@@ -236,6 +263,9 @@ func (a *api) retryAutomaticExecution(r *http.Request, providerReference string)
 	if err != nil {
 		return
 	}
+	// A replayed delivery for a Pay-in the first attempt confirmed is a
+	// no-op; an unconfirmed one is resolved now.
+	a.confirmPayIn(r, providerReference, payment.ID)
 	_ = a.runAutomaticExecution(r, payment.ID)
 }
 

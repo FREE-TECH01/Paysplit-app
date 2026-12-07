@@ -75,6 +75,11 @@ type Config struct {
 	PaymentWebhookSecret      string
 	KYCMatchThreshold         int32
 
+	// AdminEmail and AdminPassword seed the single admin account at startup.
+	// There is no admin self-signup endpoint (spec §14).
+	AdminEmail    string
+	AdminPassword string
+
 	ShutdownTimeout  time.Duration
 	ReadinessTimeout time.Duration
 }
@@ -135,6 +140,8 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.VerificationWebhookSecret = strings.TrimSpace(getenv("VERIFICATION_WEBHOOK_SECRET"))
 	cfg.PaymentWebhookSecret = strings.TrimSpace(getenv("PAYMENT_WEBHOOK_SECRET"))
+	cfg.AdminEmail = strings.TrimSpace(getenv("ADMIN_EMAIL"))
+	cfg.AdminPassword = getenv("ADMIN_PASSWORD")
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -177,6 +184,9 @@ func (c Config) validate() error {
 	}
 	if c.VerificationProvider == "dojah" && c.VerificationWebhookSecret == "" {
 		return fmt.Errorf("config: VERIFICATION_WEBHOOK_SECRET is required for the dojah verification provider")
+	}
+	if (c.AdminEmail == "") != (c.AdminPassword == "") {
+		return fmt.Errorf("config: ADMIN_EMAIL and ADMIN_PASSWORD must be set together")
 	}
 
 	switch c.LogLevel {
@@ -357,6 +367,8 @@ func (c Config) Redacted() string {
 		"payment_provider":      c.PaymentProvider,
 		"email_provider":        c.EmailProvider,
 		"allow_fake_providers":  c.AllowFakeProviders,
+		"admin_email":           c.AdminEmail,
+		"admin_password":        "<redacted>",
 		"shutdown_timeout":      c.ShutdownTimeout.String(),
 		"readiness_timeout":     c.ReadinessTimeout.String(),
 	}

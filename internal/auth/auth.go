@@ -160,14 +160,32 @@ func NewOpaqueToken(nbytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+// Account roles. Admin access comes only from the seeded admin account, never
+// from self-signup (spec §14).
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
+)
+
 // AccessClaims are the JWT claims for a short-lived access token.
 type AccessClaims struct {
 	jwt.RegisteredClaims
 	SessionID string `json:"sid"`
+	Role      string `json:"role,omitempty"`
 }
 
-// MintAccessToken issues a signed JWT for the user session.
+// MintAccessToken issues a signed JWT for a User session.
 func MintAccessToken(secret, userID, sessionID string, ttl time.Duration) (string, error) {
+	return MintAccessTokenForRole(secret, userID, sessionID, RoleUser, ttl)
+}
+
+// MintAccessTokenForRole issues a signed JWT bound to an account role, so a
+// User token cannot be used on admin routes and an admin token cannot be used
+// on User routes.
+func MintAccessTokenForRole(secret, userID, sessionID, role string, ttl time.Duration) (string, error) {
+	if role == "" {
+		role = RoleUser
+	}
 	now := time.Now()
 	claims := AccessClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -176,6 +194,7 @@ func MintAccessToken(secret, userID, sessionID string, ttl time.Duration) (strin
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
 		SessionID: sessionID,
+		Role:      role,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(secret))
@@ -202,6 +221,10 @@ func ParseAccessToken(secret, token string) (*AccessClaims, error) {
 	}
 	if claims.Subject == "" || claims.SessionID == "" {
 		return nil, fmt.Errorf("auth: invalid access token")
+	}
+	if claims.Role == "" {
+		// Tokens minted before roles existed are User tokens.
+		claims.Role = RoleUser
 	}
 	return claims, nil
 }

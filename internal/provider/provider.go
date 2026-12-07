@@ -169,6 +169,13 @@ type PaymentEvent struct {
 	OccurredAt time.Time
 }
 
+// WebhookSigner is implemented by payment adapters that can sign an outbound
+// event. The test-only simulate-credit fallback uses it to emit a signed event
+// through the same webhook handler rather than bypassing signature checks.
+type WebhookSigner interface {
+	SignWebhook(body []byte) http.Header
+}
+
 // PaymentProvider provisions Salary Accounts, resolves beneficiaries, moves
 // money, and verifies payment webhooks.
 type PaymentProvider interface {

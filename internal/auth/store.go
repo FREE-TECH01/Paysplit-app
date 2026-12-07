@@ -55,6 +55,7 @@ type User struct {
 	FirstName       string
 	LastName        string
 	Email           string
+	Role            string
 	PasswordHash    string
 	EmailVerifiedAt *time.Time
 	CreatedAt       time.Time
@@ -162,7 +163,7 @@ func (s *Store) Register(ctx context.Context, firstName, lastName, email, passwo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	user := &User{ID: userID, FirstName: first, LastName: last, Email: normalized, PasswordHash: hash}
+	user := &User{ID: userID, FirstName: first, LastName: last, Email: normalized, Role: RoleUser, PasswordHash: hash}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (id, first_name, last_name, email, password_hash)
    VALUES ($1, $2, $3, $4, $5)
@@ -234,8 +235,8 @@ func (s *Store) VerifyEmail(ctx context.Context, token string) (*User, error) {
 	err = tx.QueryRow(ctx,
 		`UPDATE users SET email_verified_at = coalesce(email_verified_at, now()), updated_at = now()
    WHERE id = $1
-   RETURNING id, first_name, last_name, email, password_hash, email_verified_at, created_at, updated_at`,
-		userID).Scan(&user.ID, &user.FirstName, &user.LastName, &user.Email,
+   RETURNING id, first_name, last_name, email, role, password_hash, email_verified_at, created_at, updated_at`,
+		userID).Scan(&user.ID, &user.FirstName, &user.LastName, &user.Email, &user.Role,
 		&user.PasswordHash, &user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("auth: mark user verified: %w", err)
@@ -332,9 +333,9 @@ func (s *Store) Login(ctx context.Context, email, password string) (*Session, *U
 
 	user := &User{}
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, first_name, last_name, email, password_hash, email_verified_at, created_at, updated_at
+		`SELECT id, first_name, last_name, email, role, password_hash, email_verified_at, created_at, updated_at
    FROM users WHERE email = $1`, normalized).Scan(
-		&user.ID, &user.FirstName, &user.LastName, &user.Email,
+		&user.ID, &user.FirstName, &user.LastName, &user.Email, &user.Role,
 		&user.PasswordHash, &user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -491,9 +492,9 @@ func (s *Store) Logout(ctx context.Context, sessionID string) error {
 func (s *Store) GetUserByID(ctx context.Context, userID string) (*User, error) {
 	user := &User{}
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, first_name, last_name, email, password_hash, email_verified_at, created_at, updated_at
+		`SELECT id, first_name, last_name, email, role, password_hash, email_verified_at, created_at, updated_at
    FROM users WHERE id = $1`, userID).Scan(
-		&user.ID, &user.FirstName, &user.LastName, &user.Email,
+		&user.ID, &user.FirstName, &user.LastName, &user.Email, &user.Role,
 		&user.PasswordHash, &user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -517,9 +518,9 @@ func (s *Store) UpdateProfile(ctx context.Context, userID, firstName, lastName s
 	user := &User{}
 	err = s.pool.QueryRow(ctx,
 		`UPDATE users SET first_name = $2, last_name = $3, updated_at = now() WHERE id = $1
-   RETURNING id, first_name, last_name, email, password_hash, email_verified_at, created_at, updated_at`,
+   RETURNING id, first_name, last_name, email, role, password_hash, email_verified_at, created_at, updated_at`,
 		userID, first, last).Scan(
-		&user.ID, &user.FirstName, &user.LastName, &user.Email,
+		&user.ID, &user.FirstName, &user.LastName, &user.Email, &user.Role,
 		&user.PasswordHash, &user.EmailVerifiedAt, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

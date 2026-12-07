@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
 	"github.com/FREE-TECH01/Paysplit-app/internal/config"
 	"github.com/FREE-TECH01/Paysplit-app/internal/database"
 	"github.com/FREE-TECH01/Paysplit-app/internal/httpapi"
@@ -63,6 +64,15 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+
+	// The single admin account is seeded from configuration; there is no
+	// admin self-signup endpoint (spec §14).
+	if cfg.AdminEmail != "" {
+		if _, err := admin.EnsureSeeded(ctx, pool, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+			return err
+		}
+		logger.Info("admin account seeded", "admin_email", cfg.AdminEmail)
+	}
 
 	// The notification worker delivers the email channel of the outbox. It
 	// starts before the HTTP server so a queued email is never stranded by a

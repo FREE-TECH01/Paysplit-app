@@ -51,6 +51,8 @@ Configuration comes only from environment variables. See `.env.example`.
 | `RESEND_API_KEY` | _(unset)_ | Resend API key; required when `EMAIL_PROVIDER=resend`. |
 | `EMAIL_FROM` | _(unset)_ | Verified sender address; required when `EMAIL_PROVIDER=resend`. |
 | `ALLOW_FAKE_PROVIDERS` | `false` | Production refuses fake adapters unless this is explicitly `true`. |
+| `ADMIN_EMAIL` | _(unset)_ | Seeds the single admin account at startup; set with `ADMIN_PASSWORD`. |
+| `ADMIN_PASSWORD` | _(unset)_ | Admin password; follows the normal password policy. |
 | `SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown budget. |
 | `READINESS_TIMEOUT` | `2s` | PostgreSQL ping budget for readiness. |
 
@@ -144,6 +146,34 @@ email:
 the interfaces. The deterministic fakes in `internal/provider/fake` can queue
 results and errors, so later HTTP tests can exercise failure, retry, and webhook
 paths without introducing another seam.
+
+## Admin and Salary Pay-ins
+
+There is one admin account and no admin self-signup. Set `ADMIN_EMAIL` and
+`ADMIN_PASSWORD`; the service creates the account (or promotes the account with
+that email) at startup. `POST /admin/auth/login` issues an admin-scoped token.
+A User token is rejected on `/admin` routes, and an admin token is rejected on
+User routes.
+
+Admin endpoints: `GET/PATCH /admin/me`, `POST /admin/me/password`,
+`GET /admin/users`, `GET /admin/users/{id}`, `GET /admin/salary-transactions`,
+`POST /admin/pay-ins`, `GET /admin/pay-ins`, and `GET /admin/pay-ins/{id}`.
+Every authenticated admin action is written to `audit_logs` with the actor,
+action, resource, redacted diff, IP, user agent, and request ID. Request bodies
+are never stored.
+
+Creating a Salary Pay-in requires an `Idempotency-Key` header and returns a
+pending intent with a prefilled demo-bank link. Opening the link and completing
+the test transfer sends the real `charge.success` webhook, which creates the
+Salary Payment and triggers the automatic Split Execution. The Pay-in is marked
+`confirmed` on that same event.
+
+If the demo bank is unreliable, the **test-only** fallback
+`POST /admin/pay-ins/{id}/simulate-credit` builds the same credit event, signs
+it with the payment adapter, and runs it through the webhook handler. Its
+response is labelled `"test_mode": true`, and the Pay-in records `test_mode`.
+It is available only when a payment webhook secret is configured and the
+payment adapter can sign events (the fake adapter can).
 
 ## Tests
 
