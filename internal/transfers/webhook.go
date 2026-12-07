@@ -141,6 +141,9 @@ func (s *Store) applyWebhookEvent(ctx context.Context, tx pgx.Tx, transferID str
 		if err := postSettlement(ctx, tx, transfer); err != nil {
 			return nil, err
 		}
+		if err := enqueueReceipt(ctx, tx, transfer); err != nil {
+			return nil, err
+		}
 		transfer.Status = StatusSuccess
 		return &WebhookOutcome{State: WebhookApplied, Transfer: transfer}, nil
 

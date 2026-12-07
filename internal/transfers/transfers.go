@@ -405,10 +405,27 @@ func (s *Store) settle(ctx context.Context, transferID string) (*Transfer, error
 	if err := postSettlement(ctx, tx, transfer); err != nil {
 		return nil, err
 	}
+	if err := enqueueReceipt(ctx, tx, transfer); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("transfers: commit settlement: %w", err)
 	}
 	return s.Get(ctx, transferID)
+}
+
+// enqueueReceipt writes the matrix's receipt per disbursement in the same
+// transaction as the settlement (spec §13). The Transfer campaign is the
+// occurrence: a redelivery finds its row already written, while a retry after a
+// reversal is a new disbursement with its own receipt (story 98).
+func enqueueReceipt(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
+	return notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
+		EventKey:     notifications.EventDisbursementReceipt,
+		UserID:       transfer.UserID,
+		Title:        "Transfer receipt",
+		Body:         "Your transfer completed successfully. Your receipt is available in your transaction history.",
+		OccurrenceID: transfer.ID + ":" + strconv.Itoa(transfer.Campaign),
+	})
 }
 
 // reconcileBeforeRetry asks the provider what became of an attempt whose

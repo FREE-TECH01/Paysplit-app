@@ -69,6 +69,23 @@ func TestSalaryReceiptCreatesOnePaymentAndLedgerEntry(t *testing.T) {
 	if balance != 25_000_00 {
 		t.Errorf("salary account balance = %d, want 2500000", balance)
 	}
+
+	// Salary received is the matrix event for the incoming payment. A
+	// receipt is per disbursement, so the incoming salary alone does not
+	// write one (spec §13).
+	var received, receipts int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FILTER (WHERE type = 'salary_received'),
+		        count(*) FILTER (WHERE type = 'disbursement_receipt')
+		 FROM notifications WHERE user_id = $1`, userID).Scan(&received, &receipts); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if received != 2 {
+		t.Errorf("salary_received notifications = %d, want 2 (email + in-app)", received)
+	}
+	if receipts != 0 {
+		t.Errorf("disbursement_receipt notifications = %d, want 0 before any disbursement", receipts)
+	}
 }
 
 func TestDuplicateReceiptCreatesNoSecondPayment(t *testing.T) {

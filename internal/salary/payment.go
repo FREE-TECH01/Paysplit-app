@@ -154,21 +154,15 @@ func (s *Store) recordReceipt(ctx context.Context, userID string, event provider
 		return nil, fmt.Errorf("%w: provider event %q is already recorded", ErrDuplicateReceipt, event.EventID)
 	}
 
-	// The event matrix writes the salary-received notice and the
-	// per-disbursement receipt in the same transaction as the payment, so
-	// the outbox and the business event commit together (spec §13). The
-	// salary payment is the occurrence: a redelivered webhook finds its
-	// rows already written (story 98).
+	// The event matrix writes the salary-received notice in the same
+	// transaction as the payment, so the outbox and the business event
+	// commit together (spec §13). The salary payment is the occurrence: a
+	// redelivered webhook finds its row already written (story 98). Receipts
+	// are per disbursement, so they are raised when a Transfer settles, not
+	// when the salary arrives.
 	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
 		EventKey: notifications.EventSalaryReceived, UserID: userID,
 		Title: "Salary received", Body: "Your salary has arrived and your splits are running.",
-		OccurrenceID: event.Reference,
-	}); err != nil {
-		return nil, err
-	}
-	if err := notifications.Enqueue(ctx, tx, notifications.EnqueueInput{
-		EventKey: notifications.EventDisbursementReceipt, UserID: userID,
-		Title: "Salary payment received", Body: "Your salary payment is confirmed. Your receipt is in your transaction history.",
 		OccurrenceID: event.Reference,
 	}); err != nil {
 		return nil, err

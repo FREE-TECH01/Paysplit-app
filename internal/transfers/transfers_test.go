@@ -160,6 +160,19 @@ func TestInitiateSettlesAPendingTransfer(t *testing.T) {
 
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
+
+	// A settlement is a disbursement: the matrix writes one email and one
+	// in-app receipt row (spec §13: receipt per disbursement, mandatory).
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
+		t.Errorf("disbursement_receipt notifications = %d, want 2 (email + in-app)", got)
+	}
+	// Handing the settled Transfer off again must not write a second receipt.
+	if _, err := f.store.Initiate(t.Context(), transfer.ID); err != nil {
+		t.Fatalf("second Initiate() error = %v", err)
+	}
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
+		t.Errorf("disbursement_receipt notifications after replay = %d, want 2", got)
+	}
 }
 
 // A transfer the provider refuses outright stops, tells the User what to fix,
@@ -400,6 +413,9 @@ func TestTransferSuccessWebhookSettlesOnce(t *testing.T) {
 	}
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
+		t.Errorf("disbursement_receipt notifications = %d, want 2 (email + in-app)", got)
+	}
 
 	// Paystack redelivers. A replay is acknowledged, not applied twice.
 	replay, err := f.store.ApplyWebhook(t.Context(), event)
@@ -411,6 +427,9 @@ func TestTransferSuccessWebhookSettlesOnce(t *testing.T) {
 	}
 	assertBalance(t, f, "PROVIDER_SETTLEMENT", 250_000)
 	assertBalance(t, f, "TRANSFERS_PAYABLE", 0)
+	if got := countNotifications(t, f, "disbursement_receipt"); got != 2 {
+		t.Errorf("disbursement_receipt notifications after replay = %d, want 2", got)
+	}
 }
 
 // A transfer.failed callback stops the Transfer and gives the committed money
@@ -643,6 +662,17 @@ func assertBalance(t *testing.T, f *fixture, account string, want int64) {
 	if got != want {
 		t.Errorf("%s balance = %d, want %d", account, got, want)
 	}
+}
+
+func countNotifications(t *testing.T, f *fixture, eventKey string) int {
+	t.Helper()
+	var count int
+	if err := f.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = $2`,
+		userID, eventKey).Scan(&count); err != nil {
+		t.Fatalf("count %s notifications: %v", eventKey, err)
+	}
+	return count
 }
 
 // Two scheduler workers must not both hand the same due Transfer to the

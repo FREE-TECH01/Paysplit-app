@@ -575,6 +575,12 @@ func insertAllocation(ctx context.Context, tx pgx.Tx, userID string, alloc *Allo
 // rules skipped without funding). The execution is the occurrence, so a
 // retried run does not notify twice (story 98).
 func notifyExecution(ctx context.Context, tx pgx.Tx, executionID, userID, status, failureReason string) error {
+	if status == StatusPending {
+		// An execution with Transfers still in flight has no outcome yet.
+		// Announcing it as completed would be a lie; the Transfer receipt
+		// and the settled outcome carry the user-facing news.
+		return nil
+	}
 	rows, err := tx.Query(ctx,
 		`SELECT count(*) FROM split_allocations
 		 WHERE split_execution_id = $1 AND status = 'skipped' AND skip_reason = 'insufficient_funds'`,

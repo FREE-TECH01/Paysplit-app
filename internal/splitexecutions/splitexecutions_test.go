@@ -142,6 +142,18 @@ func TestExecuteAutomaticWalletFixedAllocation(t *testing.T) {
 	if allocated != 50000 || remaining != 50000 {
 		t.Errorf("payment allocated/remaining = %d/%d, want 50000/50000", allocated, remaining)
 	}
+
+	// A decided outcome writes the matrix's optional in-app alert (spec §13:
+	// split completed is in-app only, so exactly one row).
+	var splitNotifications int
+	if err := pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'split_completed'`,
+		userID).Scan(&splitNotifications); err != nil {
+		t.Fatalf("count split notifications: %v", err)
+	}
+	if splitNotifications != 1 {
+		t.Errorf("split_completed notifications = %d, want 1 in-app row", splitNotifications)
+	}
 }
 
 // TestExecuteAutomaticPercentageFloorsToKobo covers story 47 and ADR 0002:
@@ -307,6 +319,16 @@ func TestExecuteAutomaticBeneficiaryTransferIntent(t *testing.T) {
 	}
 	if execution.Status != splitexecutions.StatusPending {
 		t.Errorf("status = %q, want pending", execution.Status)
+	}
+	// A pending run has no outcome yet: it must not announce completion.
+	var premature int
+	if err := pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM notifications WHERE user_id = $1 AND type = 'split_completed'`,
+		userID).Scan(&premature); err != nil {
+		t.Fatalf("count split notifications: %v", err)
+	}
+	if premature != 0 {
+		t.Errorf("split_completed notifications while pending = %d, want 0", premature)
 	}
 	alloc := execution.Allocations[0]
 	if alloc.Status != splitexecutions.AllocationPending || alloc.TransferID == "" {
