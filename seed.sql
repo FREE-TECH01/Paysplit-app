@@ -1,185 +1,133 @@
--- seed.sql: Population of the database with demo data for development and demos.
--- Run: psql -1 -f seed.sql DATABASE_URL
+-- seed.sql: demo accounts for local development and demos.
 --
--- This script assumes migrations have already been applied.
--- It inserts test users, beneficiaries, split rules, and salary payments.
--- Idempotent: safe to re-run; uses ON CONFLICT where possible.
+-- Run AFTER the migrations have been applied (the server applies them on
+-- startup when DB_MIGRATE_ON_START is true). Then:
+--
+--   psql "$DATABASE_URL" -f seed.sql
+--
+-- These are DEMO credentials for a local database running fake providers.
+-- They are not secrets and must never be used against a real environment.
+--
+--   ada@paysplit.test   DemoPass12345
+--   bob@paysplit.test   DemoPass12345
+--   carol@paysplit.test DemoPass12345
+--
+-- The password_hash values below are real Argon2id digests produced by
+-- auth.HashPassword (golang.org/x/crypto/argon2, m=19456 t=2 p=1, 32-byte
+-- key, 16-byte salt, base64 raw-std without padding) and round-tripped
+-- through auth.VerifyPassword, so these accounts really do log in via
+-- POST /api/v1/auth/login. Do not replace them with a placeholder: the
+-- previous revision stored the literal string
+-- "$argon2id$v=19$m=19*t=2*p=1$ salt $hash", which no verifier accepts.
+--
+-- The script is idempotent and converges on the email address, which is the
+-- column the application actually keys a login on: re-running it refreshes the
+-- same accounts, and an address that already exists (for example one an older
+-- revision of demo.sh registered) is adopted rather than rejected. The whole
+-- script runs in one transaction, so a failure leaves the database untouched.
+--
+-- WHAT IS DELIBERATELY *NOT* SEEDED, AND WHY
+-- ------------------------------------------
+-- Beneficiaries, Split Rules, Salary Accounts, and Salary Payments are left
+-- to the application on purpose:
+--
+--   * beneficiaries.account_number_enc is AES-256-GCM ciphertext sealed by
+--     internal/cipher under ENCRYPTION_KEY. Portable SQL cannot produce that
+--     format (Postgres has no AES-GCM), so any value baked into this file
+--     would only decrypt under one specific key and would break every read of
+--     the Beneficiary list under any other key. POST /api/v1/beneficiaries
+--     seals it correctly and resolves the account name through the provider.
+--   * A Salary Account is provisioned by the payment provider as a side
+--     effect of KYC approval. Inserting a salary_accounts row by hand would
+--     claim an account number the provider never issued.
+--   * A Salary Payment and its Ledger Postings must be written together: the
+--     Ledger is the only source of truth for money and is append-only, so a
+--     payment row without its balanced journal entry would leave a derived
+--     balance that can never be corrected. Credit money through
+--     POST /api/v1/admin/pay-ins and its simulate-credit fallback instead.
+--
+-- demo.sh creates the Beneficiary, Split Rule, and Salary Pay-in through the
+-- API for exactly this reason.
 
--- Connect as a superuser or a user with sufficient privileges.
--- Set DATABASE_URL environment variable before running.
+BEGIN;
 
--- ==================================----------------------
--- 1. Seed test users (unverified, KYC not started)
--- ==================================----------------------
+-- ==================================
+-- 1. Demo users
+-- ==================================
+-- email_verified_at is set so a seeded account is usable straight after
+-- logging in. The id is only a suggestion: on conflict the existing row keeps
+-- its id and takes the demo credentials, so an address registered earlier is
+-- adopted instead of blocking the seed.
 
--- User 1: Ada (Nigeria, BVN)
-DO $$
-DECLARE
-  v_user_id TEXT := 'user_ada';
-  v_email TEXT := 'ada@paysplit.test';
-BEGIN
-  -- Insert user if not exists (password hash is fixed for demo)
-  INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
-    VALUES (v_user_id, 'Ada', 'Lovelace', v_email,
-      '$argon2id$v=19$m=19*t=2*p=1$ salt $hash', 'user', now())
-    ON CONFLICT (email) DO NOTHING;
-
-  -- Ensure KYC state is "not_started"
-  INSERT INTO kyc_states (user_id, status, failure_reason, attempts, provider_reference)
-    VALUES (v_user_id, 'not_started', '', 0, '')
-    ON CONFLICT (user_id) DO UPDATE SET
-      status = EXCLUDED.status, failure_reason = EXCLUDED.failure_reason,
-      attempts = EXCLUDED.attempts, provider_reference = EXCLUDED.provider_reference;
-
-  -- Ensure no salary account exists yet
-  INSERT INTO salary_accounts (user_id, status, failure_reason)
-    VALUES (v_user_id, 'pending', '')
-    ON CONFLICT (user_id) DO NOTHING;
-
-  -- Create a beneficiary for Ada
-  INSERT INTO beneficiaries (id, user_id, name, category, bank_code, bank_name, account_number_enc, account_number_masked, account_name, narration, status)
-    VALUES ('ben_ada_001', v_user_id, 'Chidi Okafor', 'Family', '001',
-      ENC('0123456789'), '*****6789', 'CHIDI OKAFOR', 'Rent', 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      account_number_enc = EXCLUDED.account_number_enc,
-      account_number_masked = EXCLUDED.account_number_masked,
-      account_name = EXCLUDED.account_name,
-      narration = EXCLUDED.narration, updated_at = now();
-
-  -- Create a split rule: fixed 100,000 kobo to beneficiary
-  INSERT INTO split_rules (id, user_id, name, destination_type, destination_id, method, amount_minor, basis_points, priority, status)
-    VALUES ('sr_ada_001', v_user_id, 'Rent to Chidi', 'beneficiary', 'ben_ada_001', 'fixed', 100000, 0, 1, 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      name = EXCLUDED.name, method = EXCLUDED.method, amount_minor = EXCLUDED.amount_minor,
-      basis_points = EXCLUDED.basis_points, priority = EXCLUDED.priority, updated_at = now();
-
-  -- Create a split rule: fixed 200,000 kobo to wallet (we'll create wallet next)
-  INSERT INTO split_rules (id, user_id, name, destination_type, destination_id, method, amount_minor, basis_points, priority, status)
-    VALUES ('sr_ada_002', v_user_id, 'Savings Wallet', 'wallet', 'wallet_ada_001', 'fixed', 200000, 0, 2, 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      name = EXCLUDED.name, method = EXCLUDED.method, amount_minor = EXCLUDED.amount_minor,
-      basis_points = EXCLUDED.basis_points, priority = EXCLUDED.priority, updated_at = now;
-END $$;
-
--- ==================================----------------------
--- 2. Seed User 2: Bob ( Nigeria, NIN)
--- ==================================----------------------
-
-DO $$
-DECLARE
-  v_user_id TEXT := 'user_bob';
-  v_email TEXT := 'bob@paysplit.test';
-BEGIN
-  INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
-    VALUES (v_user_id, 'Bob', 'Marley', v_email,
-      '$argon2id$v=19$m=19*t=2*p=1$ salt $hash', 'user', now())
-    ON CONFLICT (email) DO NOTHING;
-
-  INSERT INTO kyc_states (user_id, status, failure_reason, attempts, provider_reference)
-    VALUES (v_user_id, 'not_started', '', 0, '')
-    ON CONFLICT (user_id) DO UPDATE SET
-      status = EXCLUDED.status, failure_reason = EXCLUDED.failure_reason,
-      attempts = EXCLUDED.attempts, provider_reference = EXCLUDED.provider_reference;
-
-  INSERT INTO beneficiaries (id, user_id, name, category, bank_code, bank_name, account_number_enc, account_number_masked, account_name, narration, status)
-    VALUES ('ben_bob_001', v_user_id, 'Mother', 'Family', '002',
-      ENC('0123456789'), '*****6789', 'MOTHER OKAFOR', 'Upkeep', 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      account_number_enc = EXCLUDED.account_number_enc,
-      account_number_masked = EXCLUDED.account_number_masked,
-      account_name = EXCLUDED.account_name,
-      narration = EXCLUDED.narration, updated_at = now();
-
-  -- Split rule: fixed 50,000 kobo to beneficiary
-  INSERT INTO split_rules (id, user_id, name, destination_type, destination_id, method, amount_minor, basis_points, priority, status)
-    VALUES ('sr_bob_001', v_user_id, 'Send to Mother', 'beneficiary', 'ben_bob_001', 'fixed', 50000, 0, 1, 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      name = EXCLUDED.name, method = EXCLUDED.method, amount_minor = EXCLUDED.amount_minor,
-      basis_points = EXCLUDED.basis_points, priority = EXCLUDED.priority, updated_at = now;
-END $$;
-
--- ==================================----------------------
--- 3. Seed User 3: Carol (International, verified)
--- ==================================----------------------
-
-DO $$
-DECLARE
-  v_user_id TEXT := 'user_carol';
-  v_email TEXT := 'carol@paysplit.test';
-BEGIN
-  INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
-    VALUES (v_user_id, 'Carol', 'Danvers', v_email,
-      '$argon2id$v=19$m=19*t=2*p=1$ salt $hash', 'user', now())
-    ON CONFLICT (email) DO NOTHING;
-
-  INSERT INTO kyc_states (user_id, status, failure_reason, attempts, provider_reference)
-    VALUES (v_user_id, 'approved', '', 0, 'fake-ref-123')
-    ON CONFLICT (user_id) DO UPDATE SET
-      status = EXCLUDED.status, failure_reason = EXCLUDED.failure_reason,
-      attempts = EXCLUDED.attempts, provider_reference = EXCLUDED.provider_reference;
-
-  -- Salary account already active
-  INSERT INTO salary_accounts (user_id, provider_reference, account_number, account_name, bank_name, status, expected_salary_day)
-    VALUES (v_user_id, 'fake-salary-account', '0123456789', 'PAYSPLIT TEST USER', 'Test Bank', 'active', 15);
-
-  -- Create a wallet
-  INSERT INTO wallets (id, user_id, name, category, target, description, status)
-    VALUES ('wallet_carol_001', v_user_id, 'Travel Fund', 'Savings', 1000000, 'Save for dream vacation', 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      name = EXCLUDED.name, category = EXCLUDED.category, target = EXCLUDED.target,
-      description = EXCLUDED.description, updated_at = now();
-
-  -- Split rule: percentage 20% to wallet
-  INSERT INTO split_rules (id, user_id, name, destination_type, destination_id, method, amount_minor, basis_points, priority, status)
-    VALUES ('sr_carol_001', v_user_id, 'Travel allocation', 'wallet', 'wallet_carol_001', 'percentage', 0, 2000, 1, 'active')
-    ON CONFLICT (user_id, id) DO UPDATE SET
-      name = EXCLUDED.name, method = EXCLUDED.method, basis_points = EXCLUDED.basis_points,
-      priority = EXCLUDED.priority, updated_at = now;
-END $$;
-
--- ==================================----------------------
--- 4. Seed salary payments
--- ==================================----------------------
-
--- Ada's salary payment (600,000 kobo = 6,000 NGN)
-INSERT INTO salary_payments (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, occurred_at)
-  VALUES ('sp_ada_001', 'user_ada', 'paystack', 'sp_ada_001', '2026-01', 600000, 0, 600000, now() - interval '1 day')
-ON CONFLICT (provider_reference) DO NOTHING;
-
--- Bob's salary payment
-INSERT INTO salary_payments (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, occurred_at)
-  VALUES ('sp_bob_001', 'user_bob', 'paystack', 'sp_bob_001', '2026-01', 450000, 0, 450000, now() - interval '2 day')
-ON CONFLICT (provider_reference) DO NOTHING;
-
--- Carol's salary payment
-INSERT INTO salary_payments (id, user_id, provider, provider_reference, pay_cycle, amount_minor, allocated_minor, remaining_minor, occurred_at)
-  VALUES ('sp_carol_001', 'user_carol', 'paystack', 'sp_carol_001', '2026-01', 750000, 0, 750000, now() - interval '3 day')
-ON CONFLICT (provider_reference) DO NOTHING;
-
--- =======================================================
--- Helper: ENC encrypts a plain text account number
--- =======================================================
-CREATE OR REPLACE FUNCTION ENC(text) RETURNS bytea AS $$
-DECLARE
-  key_b64 TEXT := current_setting('app.encryption_key', true, false);
-  key_bytes BYTEA;
-BEGIN
-  IF key_b64 IS NULL THEN
-    key_b64 := 'ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZSE=';
-  END IF;
-  key_bytes := decode(key_b64, 'base64');
-  RETURN encode(pgp_sym_encrypt($1, key_bytes), 'base64');
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
-
--- =======================================================
--- 5. Set app configuration for encryption key
--- =======================================================
--- Set the encryption key via: set app.encryption_key = 'ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZSE=';
--- This function uses pgp_sym_encrypt to mimic the Go cipher box behavior.
-
--- Default admin user (if not already seeded)
 INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
-  VALUES ('admin_001', 'PaySplit', 'Admin', 'admin@paysplit.test',
-    '$argon2id$v=19$m=19*t=2*p=1$ salt $hash', 'admin', now())
-ON CONFLICT (email) DO NOTHING;
+VALUES (
+  'usr_demo_ada', 'Ada', 'Lovelace', 'ada@paysplit.test',
+  '$argon2id$v=19$m=19456,t=2,p=1$UDXITwxxUUIpFNEfvYrEnA$cosR8gnvOfNTqB1szqXigA2YbkaxIdYcsK1pgpF6BV8',
+  'user', now()
+)
+ON CONFLICT (email) DO UPDATE SET
+  first_name      = EXCLUDED.first_name,
+  last_name       = EXCLUDED.last_name,
+  password_hash   = EXCLUDED.password_hash,
+  role            = EXCLUDED.role,
+  email_verified_at = COALESCE(users.email_verified_at, now()),
+  updated_at      = now();
+
+INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
+VALUES (
+  'usr_demo_bob', 'Bob', 'Marley', 'bob@paysplit.test',
+  '$argon2id$v=19$m=19456,t=2,p=1$UDXITwxxUUIpFNEfvYrEnA$cosR8gnvOfNTqB1szqXigA2YbkaxIdYcsK1pgpF6BV8',
+  'user', now()
+)
+ON CONFLICT (email) DO UPDATE SET
+  first_name      = EXCLUDED.first_name,
+  last_name       = EXCLUDED.last_name,
+  password_hash   = EXCLUDED.password_hash,
+  role            = EXCLUDED.role,
+  email_verified_at = COALESCE(users.email_verified_at, now()),
+  updated_at      = now();
+
+INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
+VALUES (
+  'usr_demo_carol', 'Carol', 'Danvers', 'carol@paysplit.test',
+  '$argon2id$v=19$m=19456,t=2,p=1$UDXITwxxUUIpFNEfvYrEnA$cosR8gnvOfNTqB1szqXigA2YbkaxIdYcsK1pgpF6BV8',
+  'user', now()
+)
+ON CONFLICT (email) DO UPDATE SET
+  first_name      = EXCLUDED.first_name,
+  last_name       = EXCLUDED.last_name,
+  password_hash   = EXCLUDED.password_hash,
+  role            = EXCLUDED.role,
+  email_verified_at = COALESCE(users.email_verified_at, now()),
+  updated_at      = now();
+
+-- ==================================
+-- 2. KYC state
+-- ==================================
+-- not_started is the honest starting point: each account still has to pass
+-- POST /api/v1/kyc/start, which is what provisions its Salary Account. The
+-- user id is read back from the table rather than assumed, so it stays correct
+-- when an existing row was adopted above.
+
+INSERT INTO kyc_states (user_id, status, failure_reason, attempts, provider_reference)
+SELECT id, 'not_started', '', 0, NULL
+FROM users
+WHERE email IN ('ada@paysplit.test', 'bob@paysplit.test', 'carol@paysplit.test')
+ON CONFLICT (user_id) DO UPDATE SET
+  status             = EXCLUDED.status,
+  failure_reason     = EXCLUDED.failure_reason,
+  attempts           = EXCLUDED.attempts,
+  provider_reference = EXCLUDED.provider_reference,
+  updated_at         = now();
+
+-- ==================================
+-- 3. Report what landed
+-- ==================================
+-- Prints the seeded accounts so the run is self-evidencing. Changes nothing.
+
+SELECT id, email, role, email_verified_at IS NOT NULL AS email_verified
+FROM users
+WHERE email IN ('ada@paysplit.test', 'bob@paysplit.test', 'carol@paysplit.test')
+ORDER BY email;
+
+COMMIT;
