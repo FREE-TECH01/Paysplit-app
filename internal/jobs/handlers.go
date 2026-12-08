@@ -7,6 +7,7 @@ import (
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
+	"github.com/FREE-TECH01/Paysplit-app/internal/id"
 	"github.com/FREE-TECH01/Paysplit-app/internal/idempotency"
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
@@ -52,6 +53,9 @@ func (r *Runner) registerDefaults(deps Deps) {
 	}
 	if deps.SplitExecutions != nil || deps.Admin != nil {
 		r.Register(KindDVAReconcile, r.reconcileDVA)
+	}
+	if deps.Payment != nil {
+		r.Register(KindLedgerReconcile, r.reconcileLedger)
 	}
 	if deps.Salary != nil && deps.Payment != nil {
 		r.Register(KindSalaryProvisionRetry, func(ctx context.Context, _ Job) error {
@@ -161,6 +165,130 @@ func (r *Runner) reconcileDVA(ctx context.Context, job Job) error {
 			}
 			return fmt.Errorf("jobs: reconcile split execution: %w", err)
 		}
+	}
+	return nil
+}
+
+// ledgerMismatchIssue is the Reconciliation issue kind a Ledger mismatch opens.
+// The schema already admits it (spec §10), so a mismatch is recorded exactly the
+// way the per-Transfer sweeps record theirs.
+const ledgerMismatchIssue = "ledger_mismatch"
+
+// ledgerAlertType is the in-app notice a Ledger mismatch raises for the affected
+// User — the same alert the Transfer reconciliation sweeps raise (spec §10).
+const ledgerAlertType = "reconciliation_mismatch"
+
+// reconcileLedger compares the settled Transfers in PaySplit's books against the
+// payment provider's record of truth, once a day (spec §15). The five-minute
+// sweep only polls Transfers still in flight; this sweep is the safety net for a
+// Transfer PaySplit settled that the provider denied or never saw, which would
+// otherwise leave money in the Ledger that the provider does not back.
+func (r *Runner) reconcileLedger(ctx context.Context, job Job) error {
+	if r.deps.Payment == nil {
+		return errors.New("jobs: ledger reconciliation needs a payment provider")
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, user_id, provider_reference FROM transfers
+         WHERE status = $1 AND provider_reference <> ''
+         ORDER BY settled_at, id LIMIT $2`,
+		transfers.StatusSuccess, handlerLimit)
+	if err != nil {
+		return fmt.Errorf("jobs: list settled transfers: %w", err)
+	}
+	type settledTransfer struct {
+		id        string
+		userID    string
+		reference string
+	}
+	settled := []settledTransfer{}
+	for rows.Next() {
+		var s settledTransfer
+		if err := rows.Scan(&s.id, &s.userID, &s.reference); err != nil {
+			rows.Close()
+			return fmt.Errorf("jobs: scan settled transfer: %w", err)
+		}
+		settled = append(settled, s)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("jobs: settled transfers: %w", err)
+	}
+	rows.Close()
+
+	for _, s := range settled {
+		result, err := r.deps.Payment.LookupTransfer(ctx, s.reference)
+		if errors.Is(err, provider.ErrTransferNotFound) {
+			// PaySplit released money to a provider that has no record of it.
+			if err := r.recordLedgerMismatch(ctx, s.id, s.userID,
+				"a settled provider transfer", "no provider record",
+				"PaySplit settled a transfer the payment provider has no record of."); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			// The provider is unreachable: the job backs off and asks again
+			// rather than raise a mismatch on a guess.
+			return fmt.Errorf("jobs: look up settled transfer: %w", err)
+		}
+		if result.Status != provider.TransferFailed {
+			// The provider agrees the money moved, or has not contradicted the
+			// settlement yet. Only a definite contradiction is raised, so an
+			// unrecognised status does not alarm a User on a guess.
+			continue
+		}
+		if err := r.recordLedgerMismatch(ctx, s.id, s.userID,
+			"a settled provider transfer", "the provider reports the transfer failed",
+			"The payment provider does not report this transfer as settled, but PaySplit has already released the money."); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordLedgerMismatch opens a Reconciliation issue for one settled Transfer and
+// alerts its User in the same transaction (spec §10). At most one issue is open
+// per Transfer, so a daily sweep that keeps seeing the same mismatch records it
+// once instead of once a day.
+func (r *Runner) recordLedgerMismatch(ctx context.Context, transferID, userID, expected, observed, detail string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("jobs: begin ledger mismatch: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	issueID, err := id.New("ri_")
+	if err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO reconciliation_issues
+         (id, kind, transfer_id, user_id, expected, observed, detail)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT DO NOTHING`,
+		issueID, ledgerMismatchIssue, transferID, userID, expected, observed, detail)
+	if err != nil {
+		return fmt.Errorf("jobs: record ledger mismatch: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// The issue is already open; the alert with it has already gone out.
+		return nil
+	}
+
+	notificationID, err := id.New("nt_")
+	if err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO notifications (id, user_id, type, title, body)
+         VALUES ($1, $2, $3, $4, $5)`,
+		notificationID, userID, ledgerAlertType,
+		"A transfer needs review",
+		"One of your transfers did not match our records. We are checking it with our payment provider and nothing will be paid twice."); err != nil {
+		return fmt.Errorf("jobs: raise ledger mismatch alert: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("jobs: commit ledger mismatch: %w", err)
 	}
 	return nil
 }
