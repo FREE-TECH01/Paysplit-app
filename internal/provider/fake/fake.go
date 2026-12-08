@@ -80,6 +80,7 @@ func (f *Verification) VerifyIdentity(ctx context.Context, request provider.Veri
 	return provider.VerificationResult{
 		ProviderReference: "fake-verification-" + request.UserID,
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		Reason:            "fake approval",
 		MatchScore:        100,
 	}, nil

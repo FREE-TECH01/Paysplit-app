@@ -54,6 +54,11 @@ func run() error {
 
 		VerificationWebhookSecret: cfg.VerificationWebhookSecret,
 		PaymentWebhookSecret:      cfg.PaymentWebhookSecret,
+		VerificationAppID:                cfg.DojahAppID,
+		VerificationAppKey:               cfg.DojahAppKey,
+		VerificationBaseURL:       cfg.DojahBaseURL,
+		PaymentSecretKey:          cfg.PaystackSecretKey,
+		PaymentBaseURL:            cfg.PaystackBaseURL,
 		ResendAPIKey:              cfg.ResendAPIKey,
 		EmailFrom:                 cfg.EmailFrom,
 	})

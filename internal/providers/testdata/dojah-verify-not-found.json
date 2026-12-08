@@ -1,0 +1,12 @@
+{
+  "code": 1,
+  "description": "BVN not found on NIBSS",
+  "data": {
+    "entity": {},
+    "verification": {
+      "status": "invalid",
+      "match_score": 0,
+      "liveness": "failed"
+    }
+  }
+}

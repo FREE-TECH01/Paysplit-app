@@ -44,9 +44,14 @@ Configuration comes only from environment variables. See `.env.example`.
 | `JWT_SECRET` | development value | At least 32 characters in production; development values are rejected. |
 | `ENCRYPTION_KEY` | development value | Base64 of exactly 32 bytes for AES-256-GCM. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
-| `VERIFICATION_PROVIDER` | `fake` | `fake` or `dojah` (the real adapter lands in a later slice). |
-| `PAYMENT_PROVIDER` | `fake` | `fake` or `paystack` (the real adapter lands in a later slice). |
+| `VERIFICATION_PROVIDER` | `fake` | `fake` or `dojah`. Dojah needs `DOJAH_APP_ID` and `DOJAH_APP_KEY`. |
+| `PAYMENT_PROVIDER` | `fake` | `fake` or `paystack`. Paystack needs `PAYSTACK_SECRET_KEY` and `PAYMENT_WEBHOOK_SECRET`. |
 | `EMAIL_PROVIDER` | `fake` | `fake` or `resend`. Resend needs `RESEND_API_KEY` and `EMAIL_FROM`. |
+| `DOJAH_APP_ID` | _(unset)_ | Dojah application id; required when `VERIFICATION_PROVIDER=dojah`. |
+| `DOJAH_APP_KEY` | _(unset)_ | Dojah application key; required when `VERIFICATION_PROVIDER=dojah`. |
+| `DOJAH_BASE_URL` | Dojah sandbox | Overrides the Dojah endpoint. |
+| `PAYSTACK_SECRET_KEY` | _(unset)_ | Paystack secret key; required when `PAYMENT_PROVIDER=paystack`. |
+| `PAYSTACK_BASE_URL` | Paystack API | Overrides the Paystack endpoint. |
 | `RESEND_API_KEY` | _(unset)_ | Resend API key; required when `EMAIL_PROVIDER=resend`. |
 | `EMAIL_FROM` | _(unset)_ | Verified sender address; required when `EMAIL_PROVIDER=resend`. |
 | `ALLOW_FAKE_PROVIDERS` | `false` | Production refuses fake adapters unless this is explicitly `true`. |

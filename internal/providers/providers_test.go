@@ -40,6 +40,26 @@ func TestNewSelectsDeterministicFakeAdapters(t *testing.T) {
 	}
 }
 
+func TestNewSelectsTheRealAdaptersByName(t *testing.T) {
+	set, err := providers.New(providers.Options{
+		Verification:       "dojah",
+		Payment:            "paystack",
+		Email:              "fake",
+		VerificationAppID:  "app-id",
+		VerificationAppKey: "app-key",
+		PaymentSecretKey:   "sk_test_recorded",
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, ok := set.Verification.(*providers.Dojah); !ok {
+		t.Errorf("Verification = %T, want the Dojah adapter", set.Verification)
+	}
+	if _, ok := set.Payment.(*providers.Paystack); !ok {
+		t.Errorf("Payment = %T, want the Paystack adapter", set.Payment)
+	}
+}
+
 func TestNewRejectsUnavailableAdapters(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -47,7 +67,8 @@ func TestNewRejectsUnavailableAdapters(t *testing.T) {
 	}{
 		{name: "unknown verification adapter", options: providers.Options{Verification: "unknown", Payment: "fake", Email: "fake"}},
 		{name: "unknown payment adapter", options: providers.Options{Verification: "fake", Payment: "unknown", Email: "fake"}},
-		{name: "real adapters not implemented", options: providers.Options{Verification: "dojah", Payment: "paystack"}},
+		{name: "dojah without credentials", options: providers.Options{Verification: "dojah", Payment: "fake", Email: "fake"}},
+		{name: "paystack without credentials", options: providers.Options{Verification: "fake", Payment: "paystack", Email: "fake"}},
 	}
 
 	for _, tt := range tests {

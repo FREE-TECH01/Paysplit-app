@@ -1,0 +1,9 @@
+{
+  "status": true,
+  "message": "Account number generated",
+  "data": {
+    "account_number": "0123456789",
+    "account_name": "PAYSPLIT TEST USER",
+    "bank": "test-bank"
+  }
+}

@@ -189,8 +189,18 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 		return nil, fmt.Errorf("%w: provider returned an unknown status %q", ErrValidation, result.Status)
 	}
 
+	// Approval is the provider's verdict only when it also resolved the
+	// identity: a match score with no identity behind it proves nothing. Both
+	// shortfalls are retryable, which is what lets the User correct the
+	// identifier instead of being rejected outright (spec section 5).
 	outcome := string(result.Status)
 	reason := result.Reason
+	if outcome == string(provider.VerificationApproved) && !result.IdentityFound {
+		outcome = string(provider.VerificationActionRequired)
+		if reason == "" {
+			reason = "identity not found"
+		}
+	}
 	if outcome == string(provider.VerificationApproved) && result.MatchScore < s.matchThreshold {
 		outcome = string(provider.VerificationActionRequired)
 		if reason == "" {
