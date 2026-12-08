@@ -6,6 +6,8 @@ info:
     PaySplit routes confirmed salary payments from a User's dedicated Salary
     Account into Wallets and Beneficiaries according to the User's Split Rules.
     The API is usable by a separate web or mobile team from documentation alone.
+    Every client endpoint lives under the /api/v1 base path; liveness,
+    readiness, and the documentation surface sit at the server root instead.
   contact:
     name: PaySplit API
     email: dev@talentnation.ai
@@ -14,11 +16,6 @@ servers:
     description: Local development server
   - url: https://paysplit-api.onrender.com
     description: Production server
-host: localhost:8080
-basePath: /api/v1
-schemes:
-  - http
-  - https
 paths:
   # --- Ops ---
   /healthz:
@@ -61,9 +58,9 @@ paths:
                 type: object
                 properties:
                   error:
-                    $ref: "#/components/error"
+                    $ref: "#/components/schemas/error"
   # --- Auth ---
-  /auth/register:
+  /api/v1/auth/register:
     post:
       summary: Register an account
       description: Register a new user with name, email, and password.
@@ -111,8 +108,8 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/error"
-  /auth/verify-email:
+                $ref: "#/components/schemas/error"
+  /api/v1/auth/verify-email:
     post:
       summary: Verify email
       description: Verify email using a verification link or code.
@@ -133,7 +130,7 @@ paths:
           description: Email verified
         "400":
           description: Invalid or expired token
-  /auth/login:
+  /api/v1/auth/login:
     post:
       summary: Login
       description: Login with email and password to receive access and refresh tokens.
@@ -169,7 +166,7 @@ paths:
                     description: Rotating refresh token (30 day ttl)
         "401":
           description: Unauthorized - invalid credentials
-  /auth/refresh:
+  /api/v1/auth/refresh:
     post:
       summary: Refresh access token
       description: Refresh a short-lived access token using a rotating refresh token.
@@ -197,7 +194,7 @@ paths:
                     type: string
         "401":
           description: Unauthorized - invalid or expired refresh token
-  /auth/logout:
+  /api/v1/auth/logout:
     post:
       summary: Log out
       description: Revoke the current session by rotating the refresh token.
@@ -205,7 +202,7 @@ paths:
       responses:
         "200":
           description: Session revoked
-  /auth/forgot-password:
+  /api/v1/auth/forgot-password:
     post:
       summary: Request password reset
       description: Request a password reset email.
@@ -225,7 +222,7 @@ paths:
       responses:
         "202":
           description: Password reset email sent
-  /auth/reset-password:
+  /api/v1/auth/reset-password:
     post:
       summary: Reset password
       description: Reset password using a reset token.
@@ -250,8 +247,202 @@ paths:
           description: Password reset successful
         "400":
           description: Invalid or expired token
+  /api/v1/auth/resend-verification:
+    post:
+      summary: Resend the verification email
+      description: >
+        Ask for a fresh verification email. The response is the same whether or
+        not an unverified account exists for the address, so the endpoint cannot
+        be used to enumerate accounts.
+      operationId: resendVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "202":
+          description: Verification email queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/auth/password:
+    post:
+      summary: Change password
+      description: >
+        Change the password of the signed-in User. Every other session is
+        revoked, so a leaked password cannot keep a second device signed in.
+      operationId: changePassword
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - current_password
+                - password
+                - confirm_password
+              properties:
+                current_password:
+                  type: string
+                password:
+                  type: string
+                  minLength: 12
+                  maxLength: 128
+                  description: Needs at least one letter and one digit.
+                confirm_password:
+                  type: string
+                  description: Must equal password.
+      responses:
+        "200":
+          description: Password changed, other sessions revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+        "401":
+          description: Unauthorized, or the current password is incorrect
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/me:
+    get:
+      summary: Get the signed-in user
+      description: Return the account behind the access token.
+      operationId: getMe
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The signed-in user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: "#/components/schemas/user"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "403":
+          description: Forbidden - this route is for User accounts, not admins
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+    patch:
+      summary: Update the signed-in user
+      description: >
+        Update the User's names. Send at least one of first_name and last_name;
+        an empty object is a validation error.
+      operationId: patchMe
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                last_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+      responses:
+        "200":
+          description: The updated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: "#/components/schemas/user"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/me/export:
+    post:
+      summary: Export the signed-in user's data
+      description: >
+        Return every field the platform holds about the User, so the account can
+        be taken elsewhere or inspected. Secrets, tokens, and account numbers are
+        not part of the export.
+      operationId: exportMe
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The exported user record
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: "#/components/schemas/user"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
   # --- KYC ---
-  /kyc/start:
+  /api/v1/kyc/start:
     post:
       summary: Start KYC verification
       description: Start identity verification with BVN or NIN and a selfie.
@@ -293,10 +484,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/error"
+                $ref: "#/components/schemas/error"
         "401":
           description: Unauthorized - KYC required
-  /kyc/status:
+  /api/v1/kyc/status:
     get:
       summary: Get KYC status
       description: Get the user's current verification status.
@@ -322,8 +513,115 @@ paths:
                     type: string
         "401":
           description: Unauthorized
+  /api/v1/kyc/verify:
+    post:
+      summary: Verify identity
+      description: >
+        Verify a BVN or NIN with a base64 selfie. It is the same operation as
+        POST /api/v1/kyc/start, exposed under the name clients use when they are
+        completing a verification they started earlier. On approval the Salary
+        Account is provisioned.
+      operationId: kycVerify
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/kycStartRequest"
+      responses:
+        "200":
+          description: Verification submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/kycState"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: A verification is already running or has reached a final decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: Verification provider unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/kyc/retry:
+    post:
+      summary: Retry verification
+      description: >
+        Retry identity verification after an action-required or rejected result.
+        It is the same operation as POST /api/v1/kyc/start; a verification that
+        is still running or already final is a conflict rather than a restart.
+      operationId: kycRetry
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/kycStartRequest"
+      responses:
+        "200":
+          description: Verification resubmitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/kycState"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: A verification is already running or has reached a final decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: Verification provider unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
   # --- Salary Account ---
-  /salary-account:
+  /api/v1/salary-account:
     get:
       summary: Get salary account
       description: Get the user's provisioned Salary Account details.
@@ -357,7 +655,7 @@ paths:
                     maximum: 31
         "404":
           description: No Salary Account has been provisioned yet
-  /salary-account/provision:
+  /api/v1/salary-account/provision:
     post:
       summary: Provision Salary Account
       description: Provision or re-provision the user's Salary Account.
@@ -384,7 +682,7 @@ paths:
           description: Salary Account already active
         "503":
           description: Payment provider unavailable
-  /salary-account/expected-date:
+  /api/v1/salary-account/expected-date:
     patch:
       summary: Set expected salary day
       description: Set the expected day of the month the user receives salary.
@@ -412,7 +710,7 @@ paths:
           description: Validation error - day must be between 1 and 31
         "404":
           description: No Salary Account has been provisioned yet
-  /salary-account/balance:
+  /api/v1/salary-account/balance:
     get:
       summary: Get salary account balance
       description: Get the derived balance of the Salary Account.
@@ -438,7 +736,7 @@ paths:
         "404":
           description: No Salary Account has been provisioned yet
   # --- Beneficiaries ---
-  /beneficiaries:
+  /api/v1/beneficiaries:
     get:
       summary: List beneficiaries
       description: List the user's active beneficiaries.
@@ -453,10 +751,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/beneficiary"
+                  $ref: "#/components/schemas/beneficiary"
         "401":
           description: Unauthorized
-  /beneficiaries:
     post:
       summary: Create beneficiary
       description: Create a new beneficiary with bank account details.
@@ -491,13 +788,12 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                $ref: "#/components/beneficiary"
+                $ref: "#/components/schemas/beneficiary"
         "400":
           description: Validation error or account resolution failed
         "401":
           description: Unauthorized
-  /beneficiaries/{id}:
+  /api/v1/beneficiaries/{id}:
     get:
       summary: Get beneficiary
       description: Get a specific beneficiary by ID.
@@ -510,7 +806,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/beneficiary"
+                $ref: "#/components/schemas/beneficiary"
         "404":
           description: Beneficiary not found
     patch:
@@ -544,7 +840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/beneficiary"
+                $ref: "#/components/schemas/beneficiary"
         "404":
           description: Beneficiary not found
     delete:
@@ -560,7 +856,7 @@ paths:
           description: Beneficiary not found
         "409":
           description: Cannot delete - a Split Rule uses this beneficiary
-  /beneficiaries/lookup:
+  /api/v1/beneficiaries/lookup:
     post:
       summary: Lookup beneficiary account
       description: Resolve an account name through the provider.
@@ -595,8 +891,348 @@ paths:
           description: Account could not be resolved
         "401":
           description: Unauthorized
+  # --- Wallets ---
+  /api/v1/wallets:
+    get:
+      summary: List wallets
+      description: List the user's wallets with their derived balances.
+      operationId: listWallets
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Wallets owned by the user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallets:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/wallet"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "403":
+          description: Forbidden - this route is for User accounts, not admins
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+    post:
+      summary: Create wallet
+      description: >
+        Create a wallet as a destination for Split Rules. A new wallet starts at
+        zero; money only arrives when a Split Rule allocates to it.
+      operationId: createWallet
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: Unique among the user's active wallets.
+                category:
+                  type: string
+                  maxLength: 50
+                target:
+                  type: string
+                  maxLength: 100
+                description:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          description: Wallet created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet:
+                    $ref: "#/components/schemas/wallet"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: An active wallet already uses this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/wallets/{id}:
+    get:
+      summary: Get wallet
+      description: Get one of the user's wallets with its derived balance.
+      operationId: getWallet
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: The wallet
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet:
+                    $ref: "#/components/schemas/wallet"
+        "404":
+          description: No such wallet, or it belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+    patch:
+      summary: Update wallet
+      description: Rename or re-describe a wallet. The balance is never edited here.
+      operationId: updateWallet
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                category:
+                  type: string
+                  maxLength: 50
+                target:
+                  type: string
+                  maxLength: 100
+                description:
+                  type: string
+                  maxLength: 500
+      responses:
+        "200":
+          description: The updated wallet
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet:
+                    $ref: "#/components/schemas/wallet"
+        "404":
+          description: No such wallet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: An active wallet already uses this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+    delete:
+      summary: Delete wallet
+      description: >
+        Retire a wallet. A wallet that still holds a balance, or that an active
+        Split Rule targets, cannot be deleted.
+      operationId: deleteWallet
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "204":
+          description: Wallet deleted
+        "404":
+          description: No such wallet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: >
+            The wallet has a balance, or a Split Rule still targets it
+            (destination_in_use).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/wallets/{id}/transactions:
+    get:
+      summary: List wallet movements
+      description: >
+        Page the ledger postings that make up the wallet's balance, oldest first.
+      operationId: listWalletTransactions
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: cursor
+          in: query
+          description: Opaque cursor from the previous page's next_cursor.
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Page size. Defaults to 50; values above 100 fall back to 50.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+      responses:
+        "200":
+          description: A page of wallet movements
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - postings
+                properties:
+                  postings:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/posting"
+                  next_cursor:
+                    type: string
+                    description: Present only when the page was full.
+        "404":
+          description: No such wallet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Invalid cursor or limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/wallets/{id}/return:
+    post:
+      summary: Return funds from a wallet
+      description: >
+        Move unallocated balance out of a wallet back to the Salary Account.
+        Requires a verified user and an Idempotency-Key, so a retried request
+        replays its result instead of returning twice.
+      operationId: returnWalletFunds
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - amount_minor
+              properties:
+                amount_minor:
+                  type: integer
+                  minimum: 1
+                  description: Amount of kobo to return.
+      responses:
+        "201":
+          description: Return recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet_return:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      wallet_id:
+                        type: string
+                      amount_minor:
+                        type: integer
+                      currency:
+                        type: string
+                        enum: [NGN]
+                      status:
+                        type: string
+                        enum: [completed]
+                      created_at:
+                        type: string
+                        format: date-time
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "403":
+          description: Forbidden - identity verification is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "404":
+          description: No such wallet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: The key was reused with a different body (idempotency_conflict)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error, or the balance does not cover the return
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: A request with this key is still being processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
   # --- Split Rules ---
-  /split-rules:
+  /api/v1/split-rules:
     get:
       summary: List split rules
       description: List the user's split rules.
@@ -611,10 +1247,9 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/splitRule"
+                  $ref: "#/components/schemas/splitRule"
         "401":
           description: Unauthorized
-  /split-rules:
     post:
       summary: Create split rule
       description: Create a new split rule with fixed amount or percentage.
@@ -658,15 +1293,14 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                $ref: "#/components/splitRule"
+                $ref: "#/components/schemas/splitRule"
         "400":
           description: Validation error
         "409":
           description: Destination already taken
         "401":
           description: Unauthorized
-  /split-rules/{id}:
+  /api/v1/split-rules/{id}:
     get:
       summary: Get split rule
       description: Get a specific split rule by ID.
@@ -679,7 +1313,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/splitRule"
+                $ref: "#/components/schemas/splitRule"
         "404":
           description: Split rule not found
     patch:
@@ -713,14 +1347,45 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/splitRule"
+                $ref: "#/components/schemas/splitRule"
         "400":
           description: Validation error
         "409":
           description: Over allocated - percentage rules exceed 100%
         "401":
           description: Unauthorized
-  /split-rules/{id}/activate:
+    delete:
+      summary: Delete split rule
+      description: >
+        Retire a rule so it stops claiming salary. A rule a Destination still
+        needs is refused rather than silently deleted.
+      operationId: deleteSplitRule
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "204":
+          description: Split rule deleted
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "404":
+          description: Split rule not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: The rule's destination is still in use (destination_in_use)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/split-rules/{id}/activate:
     post:
       summary: Activate split rule
       description: Activate a draft or paused split rule.
@@ -733,112 +1398,169 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/splitRule"
+                $ref: "#/components/schemas/splitRule"
         "400":
           description: Validation error
         "404":
           description: Split rule not found
-  # --- Splits ---
-  /splits/run-now:
+  /api/v1/split-rules/{id}/pause:
     post:
-      summary: Run Now split execution
-      description: Manually execute split rules against the oldest eligible Salary Payment.
-      operationId: runNow
+      summary: Pause split rule
+      description: >
+        Stop a rule claiming salary without deleting it. Only an active rule can
+        be paused; any other status is a conflict.
+      operationId: pauseSplitRule
       security:
         - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                idempotency_key:
-                  type: string
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
       responses:
         "200":
-          description: Split execution started
+          description: The paused rule
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  execution_id:
-                    type: string
-                  status:
-                    type: string
-        "409":
-          description: No available funds
-        "401":
-          description: Unauthorized - verification required
-  /splits:
-    get:
-      summary: List split executions
-      description: List the user's split executions with pagination.
-      operationId: listSplits
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: List of split executions
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/splitExecution"
+                  split_rule:
+                    $ref: "#/components/schemas/splitRule"
         "401":
           description: Unauthorized
-      parameters:
-        - name: cursor
-          in: query
-          description: Cursor for pagination (created_at, id)
-          required: false
-          schema:
-            type: string
-        - name: limit
-          in: query
-          description: Maximum number of results (max 100)
-          required: false
-          schema:
-            type: integer
-            maximum: 100
-  /splits/{id}:
-    get:
-      summary: Get split execution
-      description: Get a specific split execution by ID.
-      operationId: getSplitExecution
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Split execution details
           content:
             application/json:
               schema:
-                $ref: "#/components/splitExecution"
+                $ref: "#/components/schemas/error"
         "404":
-          description: Split execution not found
-  # --- Transfers ---
-  /transfers:
-    get:
-      summary: List transfers
-      description: List the user's transfers.
-      operationId: listTransfers
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: List of transfers
+          description: Split rule not found
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/transfer"
+                $ref: "#/components/schemas/error"
+        "409":
+          description: That transition is not allowed from the rule's current status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/split-rules/{id}/resume:
+    post:
+      summary: Resume split rule
+      description: >
+        Return a paused or draft rule to active. Resuming re-claims the
+        percentage, so a resume that would push active percentage rules above
+        100% of a salary payment is refused.
+      operationId: resumeSplitRule
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: The active rule, plus a warning when it was resumed under a
+            tighter allocation than when it was first set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  split_rule:
+                    $ref: "#/components/schemas/splitRule"
+                  warning:
+                    type: string
         "401":
           description: Unauthorized
-  /transfers/{id}:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "403":
+          description: Forbidden - identity verification is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "404":
+          description: Split rule not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: That transition is not allowed from the rule's current status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Active percentage splits would exceed 100%
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  # --- Splits ---
+  /api/v1/splits/run-now:
+    post:
+      summary: Run Now split execution
+      description: >
+        Run the Split Engine immediately against the user's oldest Salary Payment
+        that still has remaining salary, rather than waiting for the next credit.
+        Verified users only. The Idempotency-Key makes a double tap replay the
+        first execution instead of starting a second one.
+      operationId: runNow
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        description: No fields are read; an empty object is the normal body.
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: Split execution recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  execution:
+                    $ref: "#/components/schemas/splitExecution"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "403":
+          description: Forbidden - identity verification is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "409":
+          description: No available funds, or the key was reused with a different
+            body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error, or the Idempotency-Key is missing or
+            malformed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: A request with this key is still being processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"  # --- Transfers ---
+  /api/v1/transfers/{id}:
     get:
       summary: Get transfer
       description: Get a specific transfer by ID.
@@ -851,40 +1573,66 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/transfer"
+                $ref: "#/components/schemas/transfer"
         "404":
           description: Transfer not found
+  /api/v1/transfers/{id}/retry:
     post:
-      summary: Retry transfer
-      description: Manually retry a failed transfer after the user has fixed the reason.
+      summary: Retry a failed transfer
+      description: >
+        Requeue a Transfer whose status is failed, resetting its attempt count so
+        the scheduler retries it with backoff. Takes no request body. The
+        Idempotency-Key makes a double tap replay the first result rather than
+        requeue twice.
       operationId: retryTransfer
       security:
         - bearerAuth: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                idempotency_key:
-                  type: string
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "202":
-          description: Retry initiated
+          description: Transfer requeued
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: string
+                  transfer:
+                    $ref: "#/components/schemas/transfer"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
         "404":
-          description: Transfer not found
+          description: Transfer not found, or it belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
         "409":
-          description: This transfer cannot be retried
+          description: This transfer cannot be retried, or the key was reused with
+            a different body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: The Idempotency-Key header is missing or malformed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: A request with this key is still being processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
   # --- Transactions ---
-  /transactions:
+  /api/v1/transactions:
     get:
       summary: List transactions
       description: List the user's transaction history with cursor pagination.
@@ -899,7 +1647,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/transaction"
+                  $ref: "#/components/schemas/transaction"
         "401":
           description: Unauthorized
       parameters:
@@ -916,7 +1664,7 @@ paths:
           schema:
             type: integer
             maximum: 100
-  /transactions/{id}:
+  /api/v1/transactions/{id}:
     get:
       summary: Get transaction
       description: Get a specific transaction by ID.
@@ -929,10 +1677,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/transaction"
+                $ref: "#/components/schemas/transaction"
         "404":
           description: Transaction not found
-  /transactions/{id}/receipt:
+  /api/v1/transactions/{id}/receipt:
     get:
       summary: Get receipt
       description: Get a receipt for a transaction.
@@ -959,7 +1707,7 @@ paths:
         "404":
           description: Receipt not found
   # --- Statements ---
-  /statements:
+  /api/v1/statements:
     get:
       summary: Get CSV statement
       description: Get a CSV statement for a date range.
@@ -996,7 +1744,7 @@ paths:
             type: string
             enum: [csv, json]
   # --- Notifications ---
-  /notifications:
+  /api/v1/notifications:
     get:
       summary: List notifications
       description: List the user's notifications.
@@ -1011,11 +1759,11 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/notification"
+                  $ref: "#/components/schemas/notification"
         "401":
           description: Unauthorized
-  /notifications/{id}/read:
-    patch:
+  /api/v1/notifications/{id}/read:
+    post:
       summary: Mark notification as read
       description: Mark a notification as read.
       operationId: markNotificationRead
@@ -1026,7 +1774,7 @@ paths:
           description: Notification marked as read
         "404":
           description: Notification not found
-  /notification-preferences:
+  /api/v1/notification-preferences:
     get:
       summary: Get notification preferences
       description: Get the user's notification preferences.
@@ -1038,7 +1786,6 @@ paths:
           description: Notification preferences
         "401":
           description: Unauthorized
-  /notification-preferences:
     patch:
       summary: Update notification preferences
       description: Update the user's notification preferences.
@@ -1065,7 +1812,7 @@ paths:
         "401":
           description: Unauthorized
   # --- Admin ---
-  /admin/auth/login:
+  /api/v1/admin/auth/login:
     post:
       summary: Admin login
       description: Issue an admin-scoped access token.
@@ -1097,7 +1844,7 @@ paths:
                     type: string
         "401":
           description: Invalid admin credentials
-  /admin/users:
+  /api/v1/admin/users:
     get:
       summary: List users
       description: List users (admin only).
@@ -1112,10 +1859,10 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/userSummary"
+                  $ref: "#/components/schemas/userSummary"
         "401":
           description: Unauthorized - user token rejected
-  /admin/users/{id}:
+  /api/v1/admin/users/{id}:
     get:
       summary: Get user detail
       description: Get a user's detail (admin only).
@@ -1128,12 +1875,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/userDetail"
+                $ref: "#/components/schemas/userDetail"
         "404":
           description: User not found
         "401":
           description: Unauthorized - user token rejected
-  /admin/salary-transactions:
+  /api/v1/admin/salary-transactions:
     get:
       summary: List salary transactions
       description: List platform salary transactions (admin only).
@@ -1148,16 +1895,18 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/salaryTransaction"
+                  $ref: "#/components/schemas/salaryTransaction"
         "401":
           description: Unauthorized - user token rejected
-  /admin/pay-ins:
+  /api/v1/admin/pay-ins:
     post:
       summary: Create salary pay-in
       description: Initiate a test Salary Pay-in for a verified user.
       operationId: createPayIn
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1179,15 +1928,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                $ref: "#/components/payIn"
+                $ref: "#/components/schemas/payIn"
         "400":
           description: Validation error
         "404":
           description: User has no active Salary Account
         "401":
           description: Unauthorized - user token rejected
-  /admin/pay-ins:
     get:
       summary: List salary pay-ins
       description: List salary pay-ins (admin only).
@@ -1202,10 +1949,10 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/payIn"
+                  $ref: "#/components/schemas/payIn"
         "401":
           description: Unauthorized - user token rejected
-  /admin/pay-ins/{id}:
+  /api/v1/admin/pay-ins/{id}:
     get:
       summary: Get pay-in
       description: Get a specific pay-in (admin only).
@@ -1218,12 +1965,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/payIn"
+                $ref: "#/components/schemas/payIn"
         "404":
           description: Pay-in not found
         "401":
           description: Unauthorized - user token rejected
-  /admin/pay-ins/{id}/simulate-credit:
+  /api/v1/admin/pay-ins/{id}/simulate-credit:
     post:
       summary: Simulate credit (test mode only)
       description: Test-only fallback that emits a signed webhook event to confirm a pending Pay-in.
@@ -1259,7 +2006,7 @@ paths:
           description: Unauthorized - payment webhook secret required
         "409":
           description: Pay-in already confirmed
-  /admin/me:
+  /api/v1/admin/me:
     get:
       summary: Get admin profile
       description: Get the current admin's profile.
@@ -1272,11 +2019,53 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/adminProfile"
+                $ref: "#/components/schemas/adminProfile"
         "401":
           description: Unauthorized
-  /admin/me/password:
     patch:
+      summary: Update the admin profile
+      description: >
+        Update the signed-in admin's names. Send at least one of first_name and
+        last_name.
+      operationId: patchAdminMe
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                last_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+      responses:
+        "200":
+          description: The updated admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/adminProfile"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  /api/v1/admin/me/password:
+    post:
       summary: Change admin password
       description: Change the admin's password.
       operationId: adminChangePassword
@@ -1305,7 +2094,7 @@ paths:
         "401":
           description: Unauthorized
   # --- Webhooks ---
-  /webhooks/paystack:
+  /api/v1/webhooks/paystack:
     post:
       summary: Paystack webhook
       description: Paystack payment webhook. The signature is verified if a webhook secret is configured.
@@ -1322,7 +2111,7 @@ paths:
                     type: string
         "400":
           description: Invalid webhook body or signature
-  /webhooks/dojah:
+  /api/v1/webhooks/dojah:
     post:
       summary: Dojah verification webhook
       description: Dojah verification webhook. The signature is verified if a secret is configured.
@@ -1337,399 +2126,585 @@ paths:
                 properties:
                   status:
                     type: string
-  # --- Example timestamp ---
-  /example/timestamp:
-    get:
-      summary: RFC 3339 UTC timestamp example
-      description: Example response showing RFC 3339 UTC timestamps.
-      operationId: timestampExample
+  # --- Internal ---
+  /api/v1/internal/tick:
+    post:
+      summary: Wake the background worker
+      description: >
+        Run one tick of scheduled work: due transfer retries, reconciliation,
+        reminders, and the outbox. It is idempotent and safe to call from an
+        external cron. The route only exists in a deployment configured with an
+        internal credential and a job runner, so elsewhere it answers 404.
+      operationId: internalTick
+      security:
+        - internalCredential: []
       responses:
         "200":
-          description: Timestamp example
+          description: Tick completed
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  created_at:
+                  status:
                     type: string
-                    format: date-time
-                  occurred_at:
-                    type: string
-                    format: date-time
+                    enum: [ok]
+                  leader:
+                    type: boolean
+                    description: Whether this instance holds the scheduler lock.
+                  scheduled:
+                    type: integer
+                  claimed:
+                    type: integer
+                  succeeded:
+                    type: integer
+                  failed:
+                    type: integer
+                  dead:
+                    type: integer
+        "401":
+          description: Unauthorized - a valid internal credential is required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "503":
+          description: The background worker is not available
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+  # --- Documentation ---
+  /docs:
+    get:
+      summary: Swagger UI
+      description: Interactive documentation for this contract. It is served at the
+        server root, not under the versioned base path.
+      operationId: swaggerUI
+      responses:
+        "200":
+          description: The Swagger UI page
+          content:
+            text/html:
+              schema:
+                type: string
+  /openapi.yaml:
+    get:
+      summary: OpenAPI document
+      description: >
+        This contract, served as committed. The route and specification drift
+        test reads this document, so what a client downloads is what the router
+        is checked against.
+      operationId: openAPIDocument
+      responses:
+        "200":
+          description: The OpenAPI 3 document
+          content:
+            application/yaml:
+              schema:
+                type: string
 components:
-  error:
-    type: object
-    properties:
-      code:
-        type: string
-        description: Stable error code. Clients switch on these, so they must not change.
-      message:
-        type: string
-        description: Human-readable error message safe to return to clients
-      details:
-        type: object
-        description: Additional detail, always an object
-        properties:
-          request_id:
-            type: string
-            description: Request ID matching X-Request-ID header
-      request_id:
-        type: string
-        description: Request ID matching X-Request-ID header
-  beneficiary:
-    type: object
-    properties:
-      id:
-        type: string
-      user_id:
-        type: string
-      name:
-        type: string
-      category:
-        type: string
-      bank_code:
-        type: string
-      bank_name:
-        type: string
-      account_number_masked:
-        type: string
-        description: Masked account number (last 4 digits only)
-      account_name:
-        type: string
-      narration:
-        type: string
-      status:
-        type: string
-        enum: [active, deleted]
-  split_rule:
-    type: object
-    properties:
-      id:
-        type: string
-      user_id:
-        type: string
-      name:
-        type: string
-      destination_type:
-        type: string
-        enum: [wallet, beneficiary]
-      method:
-        type: string
-        enum: [fixed, percentage]
-      fixed_minor:
-        type: integer
-        description: Fixed amount in kobo (0 if percentage method)
-      basis_points:
-        type: integer
-        description: Percentage in basis points (0 if fixed method); 10000 = 100%
-      priority:
-        type: integer
-        minimum: 1
-        maximum: 10
-      status:
-        type: string
-        enum: [draft, active, paused, deleted]
-        description: Split Rule lifecycle state
-  split_execution:
-    type: object
-    properties:
-      id:
-        type: string
-      salary_payment_id:
-        type: string
-      user_id:
-        type: string
-      trigger_kind:
-        type: string
-        enum: [automatic, manual]
-      base_amount_minor:
-        type: integer
-        description: Salary Payment amount in kobo
-      currency:
-        type: string
-        enum: [NGN]
-      status:
-        type: string
-        enum: [pending, successful, partially_completed, failed]
-      failure_reason:
-        type: string
-        description: Why the execution failed, if applicable
-      created_at:
-        type: string
-        format: date-time
-      allocations:
-        type: array
-        items:
-          $ref: "#/components/splitAllocation"
-  split_allocation:
-    type: object
-    properties:
-      id:
-        type: string
-      ordinal:
-        type: integer
-      rule_name:
-        type: string
-      destination_type:
-        type: string
-        enum: [wallet, beneficiary]
-      destination_id:
-        type: string
-      method:
-        type: string
-        enum: [fixed, percentage]
-      requested_amount_minor:
-        type: integer
-        description: Requested amount in kobo
-      allocated_amount_minor:
-        type: integer
-        description: Allocated amount in kobo; may be 0 if skipped
-      status:
-        type: string
-        enum: [pending, success, skipped, failed, retrying]
-      skip_reason:
-        type: string
-        description: Why the allocation was skipped, if applicable
-      transfer_id:
-        type: string
-  transfer:
-    type: object
-    properties:
-      id:
-        type: string
-      allocation_id:
-        type: string
-      user_id:
-        type: string
-      beneficiary_id:
-        type: string
-      salary_payment_id:
-        type: string
-      amount_minor:
-        type: integer
-        description: Transfer amount in kobo
-      currency:
-        type: string
-        enum: [NGN]
-      status:
-        type: string
-        enum: [pending, processing, success, failed, retrying]
-      failure_reason:
-        type: string
-        description: Why the transfer failed, if any
-      failure_message:
-        type: string
-      attempts:
-        type: integer
-        description: How many times the current campaign has been tried
-      campaign:
-        type: integer
-        description: Campaign number (increments on manual retry)
-      provider_reference:
-        type: string
-        description: Stable provider reference reused across retries
-      initiated_at:
-        type: string
-        format: date-time
-      settled_at:
-        type: string
-        format: date-time
-      created_at:
-        type: string
-        format: date-time
-      updated_at:
-        type: string
-        format: date-time
-      next_attempt_at:
-        type: string
-        format: date-time
-        description: Null when no retry is scheduled
-  transaction:
-    type: object
-    properties:
-      id:
-        type: string
-      user_id:
-        type: string
-      description:
-        type: string
-      direction:
-        type: string
-        enum: [credit, debit]
-      amount_minor:
-        type: integer
-        description: Amount in kobo
-      currency:
-        type: string
-        enum: [NGN]
-      status:
-        type: string
-        enum: [pending, success, failed]
-      reference:
-        type: string
-      created_at:
-        type: string
-        format: date-time
-      updated_at:
-        type: string
-        format: date-time
-      receipt_id:
-        type: string
-  notification:
-    type: object
-    properties:
-      id:
-        type: string
-      user_id:
-        type: string
-      event_key:
-        type: string
-      title:
-        type: string
-      body:
-        type: string
-      occurrence_id:
-        type: string
-      created_at:
-        type: string
-        format: date-time
-      read:
-        type: boolean
-  user_summary:
-    type: object
-    properties:
-      id:
-        type: string
-      first_name:
-        type: string
-      last_name:
-        type: string
-      email:
-        type: string
-      email_verified_at:
-        type: string
-        format: date-time
-      kyc_status:
-        type: string
-        description: Verification status normalized from provider results
-      salary_account_status:
-        type: string
-        description: Salary Account status
-      created_at:
-        type: string
-        format: date-time
-  salary_transaction:
-    type: object
-    properties:
-      id:
-        type: string
-      user_id:
-        type: string
-      user_email:
-        type: string
-      user_first_name:
-        type: string
-      user_last_name:
-        type: string
-      provider:
-        type: string
-      provider_reference:
-        type: string
-      pay_cycle:
-        type: string
-      amount_minor:
-        type: integer
-        description: Salary payment amount in kobo
-      allocated_minor:
-        type: integer
-        description: Total allocated amount in kobo
-      remaining_minor:
-        type: integer
-        description: Remaining unallocated amount in kobo
-      currency:
-        type: string
-        enum: [NGN]
-      split_execution_status:
-        type: string
-        enum: [pending, successful, partially_completed, failed]
-      occurred_at:
-        type: string
-        format: date-time
-      created_at:
-        type: string
-        format: date-time
-  pay_in:
-    type: object
-    properties:
-      id:
-        type: string
-      admin_id:
-        type: string
-      user_id:
-        type: string
-      user_email:
-        type: string
-      amount_minor:
-        type: integer
-        description: Pay-in amount in kobo
-      currency:
-        type: string
-        enum: [NGN]
-      status:
-        type: string
-        enum: [pending, confirmed, failed]
-      provider:
-        type: string
-      provider_reference:
-        type: string
-      demo_bank_url:
-        type: string
-      test_mode:
-        type: boolean
-      confirmed_at:
-        type: string
-        format: date-time
-      created_at:
-        type: string
-        format: date-time
-  admin_profile:
-    type: object
-    properties:
-      id:
-        type: string
-      first_name:
-        type: string
-      last_name:
-        type: string
-      email:
-        type: string
-      role:
-        type: string
-        enum: [admin]
-      created_at:
-        type: string
-        format: date-time
-  splitExecution:
-    type: object
-    properties:
-      id:
-        type: string
-      salary_payment_id:
-        type: string
-      user_id:
-        type: string
-      trigger_kind:
-        type: string
-        enum: [automatic, manual]
-      base_amount_minor:
-        type: integer
-      currency:
-        type: string
-      status:
-        type: string
+  schemas:
+    error:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Stable error code. Clients switch on these, so they must not change.
+        message:
+          type: string
+          description: Human-readable error message safe to return to clients
+        details:
+          type: object
+          description: Additional detail about the failure, always an object. The request id is never nested here.
+        request_id:
+          type: string
+          description: Correlation id for this request. It is a sibling of details, never nested inside it, and is also returned as the X-Request-ID response header.
+    beneficiary:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+        bank_code:
+          type: string
+        bank_name:
+          type: string
+        account_number_masked:
+          type: string
+          description: Masked account number (last 4 digits only)
+        account_name:
+          type: string
+        narration:
+          type: string
+        status:
+          type: string
+          enum: [active, deleted]
+    splitRule:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        name:
+          type: string
+        destination_type:
+          type: string
+          enum: [wallet, beneficiary]
+        method:
+          type: string
+          enum: [fixed, percentage]
+        fixed_minor:
+          type: integer
+          description: Fixed amount in kobo (0 if percentage method)
+        basis_points:
+          type: integer
+          description: Percentage in basis points (0 if fixed method); 10000 = 100%
+        priority:
+          type: integer
+          minimum: 1
+          maximum: 10
+        status:
+          type: string
+          enum: [draft, active, paused, deleted]
+          description: Split Rule lifecycle state
+    splitExecution:
+      type: object
+      properties:
+        id:
+          type: string
+        salary_payment_id:
+          type: string
+        user_id:
+          type: string
+        trigger_kind:
+          type: string
+          enum: [automatic, manual]
+        base_amount_minor:
+          type: integer
+          description: Salary Payment amount in kobo
+        currency:
+          type: string
+          enum: [NGN]
+        status:
+          type: string
+          enum: [pending, successful, partially_completed, failed]
+        failure_reason:
+          type: string
+          description: Why the execution failed, if applicable
+        created_at:
+          type: string
+          format: date-time
+        allocations:
+          type: array
+          items:
+            $ref: "#/components/schemas/splitAllocation"
+    splitAllocation:
+      type: object
+      properties:
+        id:
+          type: string
+        ordinal:
+          type: integer
+        rule_name:
+          type: string
+        destination_type:
+          type: string
+          enum: [wallet, beneficiary]
+        destination_id:
+          type: string
+        method:
+          type: string
+          enum: [fixed, percentage]
+        requested_amount_minor:
+          type: integer
+          description: Requested amount in kobo
+        allocated_amount_minor:
+          type: integer
+          description: Allocated amount in kobo; may be 0 if skipped
+        status:
+          type: string
+          enum: [pending, success, skipped, failed, retrying]
+        skip_reason:
+          type: string
+          description: Why the allocation was skipped, if applicable
+        transfer_id:
+          type: string
+    transfer:
+      type: object
+      properties:
+        id:
+          type: string
+        allocation_id:
+          type: string
+        user_id:
+          type: string
+        beneficiary_id:
+          type: string
+        salary_payment_id:
+          type: string
+        amount_minor:
+          type: integer
+          description: Transfer amount in kobo
+        currency:
+          type: string
+          enum: [NGN]
+        status:
+          type: string
+          enum: [pending, processing, success, failed, retrying]
+        failure_reason:
+          type: string
+          description: Why the transfer failed, if any
+        failure_message:
+          type: string
+        attempts:
+          type: integer
+          description: How many times the current campaign has been tried
+        campaign:
+          type: integer
+          description: Campaign number (increments on manual retry)
+        provider_reference:
+          type: string
+          description: Stable provider reference reused across retries
+        initiated_at:
+          type: string
+          format: date-time
+        settled_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: Null when no retry is scheduled
+    transaction:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        description:
+          type: string
+        direction:
+          type: string
+          enum: [credit, debit]
+        amount_minor:
+          type: integer
+          description: Amount in kobo
+        currency:
+          type: string
+          enum: [NGN]
+        status:
+          type: string
+          enum: [pending, success, failed]
+        reference:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        receipt_id:
+          type: string
+    notification:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        event_key:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        occurrence_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        read:
+          type: boolean
+    userDetail:
+      description: >
+        An admin's view of one User: the summary plus that User's Salary Account.
+      allOf:
+        - $ref: "#/components/schemas/userSummary"
+        - type: object
+          properties:
+            salary_account:
+              nullable: true
+              description: Null when the User has no Salary Account yet.
+              type: object
+              properties:
+                account_number:
+                  type: string
+                account_name:
+                  type: string
+                bank_name:
+                  type: string
+                status:
+                  type: string
+                expected_salary_day:
+                  type: integer
+                  nullable: true
+    userSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        first_name:
+          type: string
+        last_name:
+          type: string
+        email:
+          type: string
+        email_verified_at:
+          type: string
+          format: date-time
+        kyc_status:
+          type: string
+          description: Verification status normalized from provider results
+        salary_account_status:
+          type: string
+          description: Salary Account status
+        created_at:
+          type: string
+          format: date-time
+    salaryTransaction:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        user_email:
+          type: string
+        user_first_name:
+          type: string
+        user_last_name:
+          type: string
+        provider:
+          type: string
+        provider_reference:
+          type: string
+        pay_cycle:
+          type: string
+        amount_minor:
+          type: integer
+          description: Salary payment amount in kobo
+        allocated_minor:
+          type: integer
+          description: Total allocated amount in kobo
+        remaining_minor:
+          type: integer
+          description: Remaining unallocated amount in kobo
+        currency:
+          type: string
+          enum: [NGN]
+        split_execution_status:
+          type: string
+          enum: [pending, successful, partially_completed, failed]
+        occurred_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    payIn:
+      type: object
+      properties:
+        id:
+          type: string
+        admin_id:
+          type: string
+        user_id:
+          type: string
+        user_email:
+          type: string
+        amount_minor:
+          type: integer
+          description: Pay-in amount in kobo
+        currency:
+          type: string
+          enum: [NGN]
+        status:
+          type: string
+          enum: [pending, confirmed, failed]
+        provider:
+          type: string
+        provider_reference:
+          type: string
+        demo_bank_url:
+          type: string
+        test_mode:
+          type: boolean
+        confirmed_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    adminProfile:
+      type: object
+      properties:
+        id:
+          type: string
+        first_name:
+          type: string
+        last_name:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [admin]
+        created_at:
+          type: string
+          format: date-time
+    user:
+      type: object
+      description: An account as the User sees it. Never carries credentials.
+      properties:
+        id:
+          type: string
+        first_name:
+          type: string
+        last_name:
+          type: string
+        email:
+          type: string
+          format: email
+        email_verified_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    wallet:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+        target:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [active, deleted]
+        balance_minor:
+          type: integer
+          description: Derived from the ledger, in kobo. A new wallet reports 0.
+        currency:
+          type: string
+          enum: [NGN]
+    posting:
+      type: object
+      description: One ledger movement against a wallet.
+      properties:
+        id:
+          type: string
+        journal_entry_id:
+          type: string
+        reference:
+          type: string
+        description:
+          type: string
+        direction:
+          type: string
+          enum: [credit, debit]
+        amount_minor:
+          type: integer
+        account:
+          type: string
+          description: Ledger account the posting hit, for example WALLET:w_123.
+        currency:
+          type: string
+          enum: [NGN]
+        created_at:
+          type: string
+          format: date-time
+    kycStartRequest:
+      type: object
+      required:
+        - identifier_type
+        - identifier
+        - selfie_base64
+      properties:
+        identifier_type:
+          type: string
+          enum: [bvn, nin]
+        identifier:
+          type: string
+          pattern: "^\\d{11}$"
+        selfie_base64:
+          type: string
+    kycState:
+      type: object
+      properties:
+        kyc:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [not_started, in_progress, pending_review, action_required, approved, rejected, re_verification_required]
+            failure_reason:
+              type: string
+            attempts:
+              type: integer
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      description: Identifier of the resource.
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Client-generated key that makes the action replay-safe. Retrying with the
+        same key and the same body replays the stored response; the same key with
+        a different body is a conflict. A replayed response carries the
+        Idempotent-Replayed: true header. Keys are 1-128 characters of letters,
+        digits, or . _ : -.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._:-]{1,128}$"
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      description: Access token from POST /api/v1/auth/login or the admin login.
+    internalCredential:
+      type: apiKey
+      in: header
+      name: X-Internal-Credential
+      description: >
+        Shared secret for POST /api/v1/internal/tick. Only deployments that run
+        the background worker configure it.

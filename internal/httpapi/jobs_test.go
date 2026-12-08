@@ -56,7 +56,7 @@ func TestInternalTickRequiresTheInternalCredential(t *testing.T) {
 		{name: "wrong bearer", headers: map[string]string{"Authorization": "Bearer not-the-secret"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			response, body := server.do(t, http.MethodPost, "/internal/tick", "", tt.headers)
+			response, body := server.do(t, http.MethodPost, "/api/v1/internal/tick", "", tt.headers)
 			if response.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401; body = %s", response.StatusCode, body)
 			}
@@ -74,7 +74,7 @@ func TestInternalTickIsIdempotentAndAcceptsEitherCredentialHeader(t *testing.T) 
 		{httpapi.InternalCredentialHeader: "internal-secret-value"},
 		{"Authorization": "Bearer internal-secret-value"},
 	} {
-		response, body := server.do(t, http.MethodPost, "/internal/tick", "", headers)
+		response, body := server.do(t, http.MethodPost, "/api/v1/internal/tick", "", headers)
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("tick %d status = %d, want 200; body = %s", i+1, response.StatusCode, body)
 		}
@@ -91,7 +91,7 @@ func TestInternalTickIsIdempotentAndAcceptsEitherCredentialHeader(t *testing.T) 
 func TestInternalTickRouteIsAbsentWithoutACredential(t *testing.T) {
 	server := newJobServer(t, "")
 
-	response, body := server.do(t, http.MethodPost, "/internal/tick", "", nil)
+	response, body := server.do(t, http.MethodPost, "/api/v1/internal/tick", "", nil)
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 when no credential is configured; body = %s", response.StatusCode, body)
 	}

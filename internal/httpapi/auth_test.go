@@ -126,7 +126,7 @@ func (s *authServer) verificationToken(t *testing.T, email string) string {
 
 func registerHelper(t *testing.T, s *authServer, email string) authUser {
 	t.Helper()
-	status, body := s.post(t, "/auth/register",
+	status, body := s.post(t, "/api/v1/auth/register",
 		`{"first_name":"Ada","last_name":"Lovelace","email":"`+email+`","password":"correct-horse-12","confirm_password":"correct-horse-12"}`, "")
 	if status != http.StatusCreated {
 		t.Fatalf("register status = %d, want 201; body = %s", status, body)
@@ -137,7 +137,7 @@ func registerHelper(t *testing.T, s *authServer, email string) authUser {
 func verifyHelper(t *testing.T, s *authServer, email string) {
 	t.Helper()
 	token := s.verificationToken(t, email)
-	status, body := s.post(t, "/auth/verify-email", `{"token":"`+token+`"}`, "")
+	status, body := s.post(t, "/api/v1/auth/verify-email", `{"token":"`+token+`"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("verify status = %d, want 200; body = %s", status, body)
 	}
@@ -145,7 +145,7 @@ func verifyHelper(t *testing.T, s *authServer, email string) {
 
 func loginHelper(t *testing.T, s *authServer, email string) (access, refresh string) {
 	t.Helper()
-	status, body := s.post(t, "/auth/login",
+	status, body := s.post(t, "/api/v1/auth/login",
 		`{"email":"`+email+`","password":"correct-horse-12"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("login status = %d, want 200; body = %s", status, body)
@@ -175,7 +175,7 @@ func TestRegisterVerifyAndResend(t *testing.T) {
 	}
 
 	// Duplicate registration is a conflict.
-	status, body := s.post(t, "/auth/register",
+	status, body := s.post(t, "/api/v1/auth/register",
 		`{"first_name":"Ada","last_name":"Other","email":"ADA@example.com","password":"correct-horse-34","confirm_password":"correct-horse-34"}`, "")
 	if status != http.StatusConflict {
 		t.Errorf("duplicate register status = %d, want 409; body = %s", status, body)
@@ -188,7 +188,7 @@ func TestRegisterVerifyAndResend(t *testing.T) {
 		`{"first_name":"Ada","last_name":"Lovelace","email":"ada2@example.com","password":"short-1","confirm_password":"short-1"}`,
 		`{"first_name":"Ada","last_name":"Lovelace","email":"ada2@example.com","password":"correct-horse-12","confirm_password":"different-horse-34"}`,
 	} {
-		status, body := s.post(t, "/auth/register", bad, "")
+		status, body := s.post(t, "/api/v1/auth/register", bad, "")
 		if status != http.StatusUnprocessableEntity {
 			t.Errorf("bad register status = %d, want 422; body = %s", status, body)
 		}
@@ -198,7 +198,7 @@ func TestRegisterVerifyAndResend(t *testing.T) {
 	verifyHelper(t, s, "ada@example.com")
 
 	// Reusing the token fails.
-	status, body = s.post(t, "/auth/verify-email", `{"token":"`+s.verificationToken(t, "ada@example.com")+`"}`, "")
+	status, body = s.post(t, "/api/v1/auth/verify-email", `{"token":"`+s.verificationToken(t, "ada@example.com")+`"}`, "")
 	if status != http.StatusBadRequest {
 		t.Errorf("reused token status = %d, want 400; body = %s", status, body)
 	}
@@ -209,7 +209,7 @@ func TestResendExpiresOldToken(t *testing.T) {
 	registerHelper(t, s, "grace@example.com")
 	first := s.verificationToken(t, "grace@example.com")
 
-	status, _ := s.post(t, "/auth/resend-verification", `{"email":"grace@example.com"}`, "")
+	status, _ := s.post(t, "/api/v1/auth/resend-verification", `{"email":"grace@example.com"}`, "")
 	if status != http.StatusAccepted {
 		t.Fatalf("resend status = %d, want 202", status)
 	}
@@ -218,11 +218,11 @@ func TestResendExpiresOldToken(t *testing.T) {
 		t.Fatal("resend returned the same token; want a fresh one")
 	}
 
-	status, body := s.post(t, "/auth/verify-email", `{"token":"`+first+`"}`, "")
+	status, body := s.post(t, "/api/v1/auth/verify-email", `{"token":"`+first+`"}`, "")
 	if status == http.StatusOK {
 		t.Errorf("old token after resend still verifies; body = %s", body)
 	}
-	status, body = s.post(t, "/auth/verify-email", `{"token":"`+second+`"}`, "")
+	status, body = s.post(t, "/api/v1/auth/verify-email", `{"token":"`+second+`"}`, "")
 	if status != http.StatusOK {
 		t.Errorf("new token verify status = %d, want 200; body = %s", status, body)
 	}
@@ -234,7 +234,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	verifyHelper(t, s, "ada@example.com")
 
 	// Wrong password is unauthorized.
-	status, _ := s.post(t, "/auth/login", `{"email":"ada@example.com","password":"wrong-password-99"}`, "")
+	status, _ := s.post(t, "/api/v1/auth/login", `{"email":"ada@example.com","password":"wrong-password-99"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("bad login status = %d, want 401", status)
 	}
@@ -242,7 +242,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	access, refresh := loginHelper(t, s, "ada@example.com")
 
 	// Refresh rotates.
-	status, body := s.post(t, "/auth/refresh", `{"refresh_token":"`+refresh+`"}`, "")
+	status, body := s.post(t, "/api/v1/auth/refresh", `{"refresh_token":"`+refresh+`"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("refresh status = %d, want 200; body = %s", status, body)
 	}
@@ -258,7 +258,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	}
 
 	// Replaying the old refresh token is rejected and kills the session.
-	status, body = s.post(t, "/auth/refresh", `{"refresh_token":"`+refresh+`"}`, "")
+	status, body = s.post(t, "/api/v1/auth/refresh", `{"refresh_token":"`+refresh+`"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("replayed refresh status = %d, want 401; body = %s", status, body)
 	}
@@ -272,14 +272,14 @@ func TestLoginRefreshLogout(t *testing.T) {
 	}
 
 	// The rotated token no longer works either: the session was revoked.
-	status, _ = s.post(t, "/auth/refresh", `{"refresh_token":"`+rotated.RefreshToken+`"}`, "")
+	status, _ = s.post(t, "/api/v1/auth/refresh", `{"refresh_token":"`+rotated.RefreshToken+`"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("refresh after revocation status = %d, want 401", status)
 	}
 
 	// Logout revokes the session; the access token stops working.
 	_, freshRefresh := loginHelper(t, s, "ada@example.com")
-	status, body = s.post(t, "/auth/refresh", `{"refresh_token":"`+freshRefresh+`"}`, "")
+	status, body = s.post(t, "/api/v1/auth/refresh", `{"refresh_token":"`+freshRefresh+`"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("refresh status = %d, want 200; body = %s", status, body)
 	}
@@ -290,11 +290,11 @@ func TestLoginRefreshLogout(t *testing.T) {
 		t.Fatalf("decode refresh: %v", err)
 	}
 	_ = access
-	status, _ = s.post(t, "/auth/logout", "", fresh.AccessToken)
+	status, _ = s.post(t, "/api/v1/auth/logout", "", fresh.AccessToken)
 	if status != http.StatusNoContent {
 		t.Errorf("logout status = %d, want 204", status)
 	}
-	status, _ = s.get(t, "/me", fresh.AccessToken)
+	status, _ = s.get(t, "/api/v1/me", fresh.AccessToken)
 	if status != http.StatusUnauthorized {
 		t.Errorf("GET /me after logout status = %d, want 401", status)
 	}
@@ -306,16 +306,16 @@ func TestProtectedRoutesRequireBearerToken(t *testing.T) {
 	verifyHelper(t, s, "ada@example.com")
 	access, _ := loginHelper(t, s, "ada@example.com")
 
-	status, _ := s.get(t, "/me", "")
+	status, _ := s.get(t, "/api/v1/me", "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("GET /me without token status = %d, want 401", status)
 	}
-	status, _ = s.get(t, "/me", "bogus-token")
+	status, _ = s.get(t, "/api/v1/me", "bogus-token")
 	if status != http.StatusUnauthorized {
 		t.Errorf("GET /me with bogus token status = %d, want 401", status)
 	}
 
-	status, body := s.get(t, "/me", access)
+	status, body := s.get(t, "/api/v1/me", access)
 	if status != http.StatusOK {
 		t.Fatalf("GET /me status = %d, want 200; body = %s", status, body)
 	}
@@ -324,7 +324,7 @@ func TestProtectedRoutesRequireBearerToken(t *testing.T) {
 		t.Errorf("GET /me email = %q, want ada@example.com", user.Email)
 	}
 
-	status, body = s.patch(t, "/me", `{"first_name":"Augusta","last_name":"King"}`, access)
+	status, body = s.patch(t, "/api/v1/me", `{"first_name":"Augusta","last_name":"King"}`, access)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /me status = %d, want 200; body = %s", status, body)
 	}
@@ -336,7 +336,7 @@ func TestProtectedRoutesRequireBearerToken(t *testing.T) {
 	registerHelper(t, s, "other@example.com")
 	verifyHelper(t, s, "other@example.com")
 	otherAccess, _ := loginHelper(t, s, "other@example.com")
-	status, body = s.get(t, "/me", otherAccess)
+	status, body = s.get(t, "/api/v1/me", otherAccess)
 	if status != http.StatusOK {
 		t.Fatalf("GET /me (other) status = %d, want 200; body = %s", status, body)
 	}
@@ -350,7 +350,7 @@ func TestAuthRateLimits(t *testing.T) {
 
 	var limited bool
 	for i := 0; i < 60; i++ {
-		status, _ := s.post(t, "/auth/login",
+		status, _ := s.post(t, "/api/v1/auth/login",
 			`{"email":"nobody@example.com","password":"wrong-password-99"}`, "")
 		if status == http.StatusTooManyRequests {
 			limited = true
@@ -371,7 +371,7 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 	verifyHelper(t, s, "ada@example.com")
 
 	// Unknown email: same 202, no outbox row.
-	status, _ := s.post(t, "/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
+	status, _ := s.post(t, "/api/v1/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
 	if status != http.StatusAccepted {
 		t.Fatalf("forgot (unknown) status = %d, want 202", status)
 	}
@@ -385,7 +385,7 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 	}
 
 	// Known email: 202 and one outbox row.
-	status, _ = s.post(t, "/auth/forgot-password", `{"email":"ada@example.com"}`, "")
+	status, _ = s.post(t, "/api/v1/auth/forgot-password", `{"email":"ada@example.com"}`, "")
 	if status != http.StatusAccepted {
 		t.Fatalf("forgot status = %d, want 202", status)
 	}
@@ -396,7 +396,7 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 	}
 
 	// Reset with mismatched confirmation is rejected.
-	status, _ = s.post(t, "/auth/reset-password",
+	status, _ = s.post(t, "/api/v1/auth/reset-password",
 		`{"token":"`+token+`","password":"new-password-99","confirm_password":"other-pass-11"}`, "")
 	if status != http.StatusUnprocessableEntity {
 		t.Errorf("mismatched reset status = %d, want 422", status)
@@ -404,27 +404,27 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 
 	// Reset works; old password dies; token is single-use.
 	access, _ := loginHelper(t, s, "ada@example.com")
-	status, body := s.post(t, "/auth/reset-password",
+	status, body := s.post(t, "/api/v1/auth/reset-password",
 		`{"token":"`+token+`","password":"new-password-99","confirm_password":"new-password-99"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("reset status = %d, want 200; body = %s", status, body)
 	}
-	status, _ = s.post(t, "/auth/login", `{"email":"ada@example.com","password":"correct-horse-12"}`, "")
+	status, _ = s.post(t, "/api/v1/auth/login", `{"email":"ada@example.com","password":"correct-horse-12"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("login with old password status = %d, want 401", status)
 	}
-	status, _ = s.get(t, "/me", access)
+	status, _ = s.get(t, "/api/v1/me", access)
 	if status != http.StatusUnauthorized {
 		t.Errorf("GET /me with pre-reset token status = %d, want 401 (sessions revoked)", status)
 	}
-	status, _ = s.post(t, "/auth/reset-password",
+	status, _ = s.post(t, "/api/v1/auth/reset-password",
 		`{"token":"`+token+`","password":"another-pass-11","confirm_password":"another-pass-11"}`, "")
 	if status == http.StatusOK {
 		t.Error("reused reset token still works; want rejection")
 	}
 
 	// Authenticated change requires current password and revokes others.
-	status, body = s.post(t, "/auth/login",
+	status, body = s.post(t, "/api/v1/auth/login",
 		`{"email":"ada@example.com","password":"new-password-99"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("login with new password status = %d, want 200; body = %s", status, body)
@@ -436,19 +436,19 @@ func TestForgotResetChangeExportFlow(t *testing.T) {
 		t.Fatalf("decode login: %v", err)
 	}
 	access = fresh.AccessToken
-	status, _ = s.post(t, "/auth/password",
+	status, _ = s.post(t, "/api/v1/auth/password",
 		`{"current_password":"wrong-password-99","password":"third-pass-33","confirm_password":"third-pass-33"}`, access)
 	if status != http.StatusUnauthorized {
 		t.Errorf("change with wrong current status = %d, want 401", status)
 	}
-	status, _ = s.post(t, "/auth/password",
+	status, _ = s.post(t, "/api/v1/auth/password",
 		`{"current_password":"new-password-99","password":"third-pass-33","confirm_password":"third-pass-33"}`, access)
 	if status != http.StatusOK {
 		t.Fatalf("change status = %d, want 200", status)
 	}
 
 	// Export returns profile JSON without secrets.
-	status, body = s.post(t, "/me/export", "", access)
+	status, body = s.post(t, "/api/v1/me/export", "", access)
 	if status != http.StatusOK {
 		t.Fatalf("export status = %d, want 200; body = %s", status, body)
 	}
@@ -483,7 +483,7 @@ func TestRecoveryRateLimits(t *testing.T) {
 
 	var limited bool
 	for i := 0; i < 60; i++ {
-		status, _ := s.post(t, "/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
+		status, _ := s.post(t, "/api/v1/auth/forgot-password", `{"email":"nobody@example.com"}`, "")
 		if status == http.StatusTooManyRequests {
 			limited = true
 			break

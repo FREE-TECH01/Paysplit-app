@@ -89,7 +89,7 @@ func decodeKYC(t *testing.T, body []byte) kycPayload {
 // postWebhook posts a provider callback signed with the fake signature header.
 func (s *kycServer) postWebhook(t *testing.T, body, signature string) (int, []byte) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, s.url+"/webhooks/dojah", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, s.url+"/api/v1/webhooks/dojah", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new webhook request: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestKYCStartApprovedAndStatus(t *testing.T) {
 	s := newKYCServer(t)
 	access := s.verifiedUser(t, "ada@example.com")
 
-	status, body := s.post(t, "/kyc/start", startBody, access)
+	status, body := s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusOK {
 		t.Fatalf("start status = %d, want 200; body = %s", status, body)
 	}
@@ -124,7 +124,7 @@ func TestKYCStartApprovedAndStatus(t *testing.T) {
 		t.Errorf("status = %q, want approved", state.Status)
 	}
 
-	status, body = s.get(t, "/kyc/status", access)
+	status, body = s.get(t, "/api/v1/kyc/status", access)
 	if status != http.StatusOK {
 		t.Fatalf("status endpoint = %d, want 200; body = %s", status, body)
 	}
@@ -141,7 +141,7 @@ func TestKYCStatusDefaultsToNotStarted(t *testing.T) {
 	s := newKYCServer(t)
 	access := s.verifiedUser(t, "ada@example.com")
 
-	status, body := s.get(t, "/kyc/status", access)
+	status, body := s.get(t, "/api/v1/kyc/status", access)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", status, body)
 	}
@@ -152,7 +152,7 @@ func TestKYCStatusDefaultsToNotStarted(t *testing.T) {
 
 func TestKYCStartRequiresAuthentication(t *testing.T) {
 	s := newKYCServer(t)
-	status, _ := s.post(t, "/kyc/start", startBody, "")
+	status, _ := s.post(t, "/api/v1/kyc/start", startBody, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", status)
 	}
@@ -162,7 +162,7 @@ func TestKYCStartRejectsUnknownIdentifier(t *testing.T) {
 	s := newKYCServer(t)
 	access := s.verifiedUser(t, "ada@example.com")
 
-	status, body := s.post(t, "/kyc/start",
+	status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"passport","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access)
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422; body = %s", status, body)
@@ -174,7 +174,7 @@ func TestKYCStartMapsProviderUnavailable(t *testing.T) {
 	access := s.verifiedUser(t, "ada@example.com")
 	s.verification.SetError(provider.ErrProviderUnavailable)
 
-	status, body := s.post(t, "/kyc/start", startBody, access)
+	status, body := s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", status, body)
 	}
@@ -192,7 +192,7 @@ func TestKYCStartTerminalRejectionConflicts(t *testing.T) {
 		Reason:            "identity not found",
 	})
 
-	status, body := s.post(t, "/kyc/start", startBody, access)
+	status, body := s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusOK {
 		t.Fatalf("start status = %d, want 200; body = %s", status, body)
 	}
@@ -200,7 +200,7 @@ func TestKYCStartTerminalRejectionConflicts(t *testing.T) {
 		t.Errorf("kyc = %+v, want rejected/identity not found", got)
 	}
 
-	status, body = s.post(t, "/kyc/start", startBody, access)
+	status, body = s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusConflict {
 		t.Fatalf("retry status = %d, want 409; body = %s", status, body)
 	}
@@ -215,11 +215,11 @@ func TestKYCStatusReportsFailureReason(t *testing.T) {
 		Reason:            "selfie unclear",
 	})
 
-	status, body := s.post(t, "/kyc/start", startBody, access)
+	status, body := s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusOK {
 		t.Fatalf("start status = %d, want 200; body = %s", status, body)
 	}
-	status, body = s.get(t, "/kyc/status", access)
+	status, body = s.get(t, "/api/v1/kyc/status", access)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", status, body)
 	}
@@ -243,7 +243,7 @@ func TestKYCWebhookUpdatesPendingReview(t *testing.T) {
 		Status:            provider.VerificationPendingReview,
 	})
 
-	status, body := s.post(t, "/kyc/start", startBody, access)
+	status, body := s.post(t, "/api/v1/kyc/start", startBody, access)
 	if status != http.StatusOK {
 		t.Fatalf("start status = %d, want 200; body = %s", status, body)
 	}
@@ -257,7 +257,7 @@ func TestKYCWebhookUpdatesPendingReview(t *testing.T) {
 		t.Fatalf("webhook status = %d, want 200; body = %s", status, body)
 	}
 
-	status, body = s.get(t, "/kyc/status", access)
+	status, body = s.get(t, "/api/v1/kyc/status", access)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", status, body)
 	}
@@ -273,7 +273,7 @@ func TestKYCWebhookIsIdempotent(t *testing.T) {
 		ProviderReference: "dojah-dup",
 		Status:            provider.VerificationPendingReview,
 	})
-	if status, body := s.post(t, "/kyc/start", startBody, access); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/kyc/start", startBody, access); status != http.StatusOK {
 		t.Fatalf("start status = %d; body = %s", status, body)
 	}
 
@@ -337,7 +337,7 @@ func TestKYCWebhookNotMountedWithoutSecret(t *testing.T) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
-	resp, err := server.Client().Post(server.URL+"/webhooks/dojah", "application/json",
+	resp, err := server.Client().Post(server.URL+"/api/v1/webhooks/dojah", "application/json",
 		strings.NewReader(`{"ProviderReference":"x","Status":"approved"}`))
 	if err != nil {
 		t.Fatalf("post webhook: %v", err)
@@ -364,12 +364,12 @@ func TestKYCConcurrentAttemptsStayWithinTheCap(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.post(t, "/kyc/start", startBody, access)
+			s.post(t, "/api/v1/kyc/start", startBody, access)
 		}()
 	}
 	wg.Wait()
 
-	status, body := s.get(t, "/kyc/status", access)
+	status, body := s.get(t, "/api/v1/kyc/status", access)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d; body = %s", status, body)
 	}
@@ -385,7 +385,7 @@ func TestKYCConcurrentAttemptsStayWithinTheCap(t *testing.T) {
 func TestKYCSecretsAreNotPersistedOrLogged(t *testing.T) {
 	s := newKYCServer(t)
 	access := s.verifiedUser(t, "ada@example.com")
-	if status, body := s.post(t, "/kyc/start", startBody, access); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/kyc/start", startBody, access); status != http.StatusOK {
 		t.Fatalf("start status = %d; body = %s", status, body)
 	}
 

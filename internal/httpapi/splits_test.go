@@ -54,7 +54,7 @@ func TestRunNowEndpoint(t *testing.T) {
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 	userID := seedRunNowFixture(t, s, access, "ada@example.com")
 
-	status, body := s.postKeyed(t, "/splits/run-now", access, "run-1")
+	status, body := s.postKeyed(t, "/api/v1/splits/run-now", access, "run-1")
 	if status != http.StatusCreated {
 		t.Fatalf("run-now status = %d; body = %s", status, body)
 	}
@@ -98,7 +98,7 @@ func TestRunNowEndpoint(t *testing.T) {
 
 	// A replay with the same key returns the stored response without a second
 	// run (spec §11).
-	if status2, body2 := s.postKeyed(t, "/splits/run-now", access, "run-1"); status2 != http.StatusCreated {
+	if status2, body2 := s.postKeyed(t, "/api/v1/splits/run-now", access, "run-1"); status2 != http.StatusCreated {
 		t.Errorf("replay status = %d; body = %s", status2, body2)
 	} else if string(body2) != string(body) {
 		t.Errorf("replay body = %s, want the original %s", body2, body)
@@ -112,13 +112,13 @@ func TestRunNowEndpoint(t *testing.T) {
 	}
 
 	// An unkeyed call is refused: a manual money action needs a key.
-	if status3, body3 := s.post(t, "/splits/run-now", "", access); status3 != http.StatusUnprocessableEntity {
+	if status3, body3 := s.post(t, "/api/v1/splits/run-now", "", access); status3 != http.StatusUnprocessableEntity {
 		t.Errorf("unkeyed run-now status = %d; body = %s", status3, body3)
 	}
 
 	// Every rule is now satisfied for sp_run: the empty state is a 409 with
 	// the no_available_funds code (story 66).
-	if status4, body4 := s.postKeyed(t, "/splits/run-now", access, "run-2"); status4 != http.StatusConflict {
+	if status4, body4 := s.postKeyed(t, "/api/v1/splits/run-now", access, "run-2"); status4 != http.StatusConflict {
 		t.Errorf("empty-state status = %d; body = %s", status4, body4)
 	} else if code := errorCode(t, body4); code != httpapi.CodeNoAvailableFunds {
 		t.Errorf("empty-state code = %q, want %q", code, httpapi.CodeNoAvailableFunds)
@@ -129,7 +129,7 @@ func TestRunNowEndpoint(t *testing.T) {
 // reaches the Split Engine.
 func TestRunNowRequiresAuth(t *testing.T) {
 	s := newSalaryServer(t)
-	if status, _ := s.postKeyed(t, "/splits/run-now", "", "run-noauth"); status != http.StatusUnauthorized {
+	if status, _ := s.postKeyed(t, "/api/v1/splits/run-now", "", "run-noauth"); status != http.StatusUnauthorized {
 		t.Errorf("unauthenticated run-now status = %d, want 401", status)
 	}
 }

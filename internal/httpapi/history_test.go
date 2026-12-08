@@ -61,7 +61,7 @@ func TestTransactionHistoryEndpoint(t *testing.T) {
 	userID := userIDForEmail(t, s, "ada@example.com")
 	_, walletEntryID := seedHistory(t, s, userID)
 
-	status, body := s.get(t, "/transactions", access)
+	status, body := s.get(t, "/api/v1/transactions", access)
 	if status != http.StatusOK {
 		t.Fatalf("list status = %d; body = %s", status, body)
 	}
@@ -77,7 +77,7 @@ func TestTransactionHistoryEndpoint(t *testing.T) {
 	}
 
 	// A one-item page hands back a cursor that walks to the next item.
-	status, body = s.get(t, "/transactions?limit=1", access)
+	status, body = s.get(t, "/api/v1/transactions?limit=1", access)
 	if status != http.StatusOK {
 		t.Fatalf("page status = %d; body = %s", status, body)
 	}
@@ -87,7 +87,7 @@ func TestTransactionHistoryEndpoint(t *testing.T) {
 	if len(payload.Transactions) != 1 || payload.NextCursor == "" {
 		t.Fatalf("page = %d items, cursor %q; body = %s", len(payload.Transactions), payload.NextCursor, body)
 	}
-	status, body = s.get(t, "/transactions?limit=1&cursor="+payload.NextCursor, access)
+	status, body = s.get(t, "/api/v1/transactions?limit=1&cursor="+payload.NextCursor, access)
 	if status != http.StatusOK {
 		t.Fatalf("cursor page status = %d; body = %s", status, body)
 	}
@@ -99,7 +99,7 @@ func TestTransactionHistoryEndpoint(t *testing.T) {
 	}
 
 	// The direction filter keeps only outbound movements.
-	status, body = s.get(t, "/transactions?direction=out", access)
+	status, body = s.get(t, "/api/v1/transactions?direction=out", access)
 	if status != http.StatusOK {
 		t.Fatalf("filter status = %d; body = %s", status, body)
 	}
@@ -111,7 +111,7 @@ func TestTransactionHistoryEndpoint(t *testing.T) {
 	}
 
 	// An unauthenticated caller never sees history.
-	if status, _ = s.get(t, "/transactions", ""); status != http.StatusUnauthorized {
+	if status, _ = s.get(t, "/api/v1/transactions", ""); status != http.StatusUnauthorized {
 		t.Errorf("unauthenticated list status = %d, want 401", status)
 	}
 	_ = walletEntryID
@@ -126,7 +126,7 @@ func TestTransactionDetailEndpoint(t *testing.T) {
 	userID := userIDForEmail(t, s, "ada@example.com")
 	salaryEntryID, _ := seedHistory(t, s, userID)
 
-	status, body := s.get(t, "/transactions/"+salaryEntryID, access)
+	status, body := s.get(t, "/api/v1/transactions/"+salaryEntryID, access)
 	if status != http.StatusOK {
 		t.Fatalf("detail status = %d; body = %s", status, body)
 	}
@@ -146,7 +146,7 @@ func TestTransactionDetailEndpoint(t *testing.T) {
 	}
 
 	// A missing movement is a clean 404.
-	if status, _ = s.get(t, "/transactions/je_missing", access); status != http.StatusNotFound {
+	if status, _ = s.get(t, "/api/v1/transactions/je_missing", access); status != http.StatusNotFound {
 		t.Errorf("missing detail status = %d, want 404", status)
 	}
 }
@@ -159,7 +159,7 @@ func TestTransactionReceiptEndpoint(t *testing.T) {
 	userID := userIDForEmail(t, s, "ada@example.com")
 	salaryEntryID, _ := seedHistory(t, s, userID)
 
-	status, body := s.get(t, "/transactions/"+salaryEntryID+"/receipt", access)
+	status, body := s.get(t, "/api/v1/transactions/"+salaryEntryID+"/receipt", access)
 	if status != http.StatusOK {
 		t.Fatalf("json receipt status = %d; body = %s", status, body)
 	}
@@ -167,7 +167,7 @@ func TestTransactionReceiptEndpoint(t *testing.T) {
 		t.Errorf("json receipt missing amount: %s", body)
 	}
 
-	status, body = s.get(t, "/transactions/"+salaryEntryID+"/receipt?format=html", access)
+	status, body = s.get(t, "/api/v1/transactions/"+salaryEntryID+"/receipt?format=html", access)
 	if status != http.StatusOK {
 		t.Fatalf("html receipt status = %d; body = %s", status, body)
 	}
@@ -189,7 +189,7 @@ func TestStatementEndpoint(t *testing.T) {
 	// would decode as spaces.
 	from := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
 	to := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	status, body := s.get(t, "/statements?from="+from+"&to="+to+"&format=csv", access)
+	status, body := s.get(t, "/api/v1/statements?from="+from+"&to="+to+"&format=csv", access)
 	if status != http.StatusOK {
 		t.Fatalf("statement status = %d; body = %s", status, body)
 	}
@@ -211,7 +211,7 @@ func TestStatementEndpoint(t *testing.T) {
 	// A period over twelve months is refused as a validation error.
 	longFrom := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	longTo := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	if status, body = s.get(t, "/statements?from="+longFrom+"&to="+longTo+"&format=csv", access); status != http.StatusUnprocessableEntity {
+	if status, body = s.get(t, "/api/v1/statements?from="+longFrom+"&to="+longTo+"&format=csv", access); status != http.StatusUnprocessableEntity {
 		t.Errorf("long period status = %d; body = %s", status, body)
 	} else if code := errorCode(t, body); code != "validation_error" {
 		t.Errorf("long period code = %q, want validation_error", code)

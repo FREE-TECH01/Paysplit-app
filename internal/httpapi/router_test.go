@@ -168,7 +168,7 @@ func TestEveryErrorResponseUsesTheDocumentedEnvelope(t *testing.T) {
 		{
 			name:       "unknown route",
 			method:     http.MethodGet,
-			path:       "/does-not-exist",
+			path:       "/api/v1/does-not-exist",
 			wantStatus: http.StatusNotFound,
 			wantCode:   httpapi.CodeNotFound,
 		},
@@ -221,7 +221,7 @@ func TestRequestIDIsPropagatedOrReplaced(t *testing.T) {
 	})
 
 	t.Run("malformed client request id is replaced", func(t *testing.T) {
-		response, body := server.do(t, http.MethodGet, "/does-not-exist", "", map[string]string{
+		response, body := server.do(t, http.MethodGet, "/api/v1/does-not-exist", "", map[string]string{
 			httpapi.RequestIDHeader: "bad id with spaces",
 		})
 		headerID := response.Header.Get(httpapi.RequestIDHeader)
@@ -250,7 +250,7 @@ func TestStructuredLogsIncludeRequestIDAndNoSensitiveRequestData(t *testing.T) {
 
 	response, _ := server.do(t,
 		http.MethodPost,
-		"/does-not-exist?token="+querySecret,
+		"/api/v1/does-not-exist?token="+querySecret,
 		`{"account_number":"`+accountNumber+`","bvn":"`+bvn+`"}`,
 		map[string]string{"Authorization": "Bearer " + bearerToken},
 	)
@@ -260,7 +260,7 @@ func TestStructuredLogsIncludeRequestIDAndNoSensitiveRequestData(t *testing.T) {
 	if !strings.Contains(logs, `"request_id":"`+requestID+`"`) {
 		t.Errorf("logs do not include request id %q:\n%s", requestID, logs)
 	}
-	if !strings.Contains(logs, `"path":"/does-not-exist"`) {
+	if !strings.Contains(logs, `"path":"/api/v1/does-not-exist"`) {
 		t.Errorf("logs do not include the request path:\n%s", logs)
 	}
 	for _, secret := range []string{accountNumber, bvn, bearerToken, querySecret, "Authorization"} {
@@ -295,7 +295,7 @@ func TestPanicUsesErrorEnvelopeAndIsLogged(t *testing.T) {
 		}),
 	)))
 
-	request := httptest.NewRequest(http.MethodGet, "/panic", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/panic", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 

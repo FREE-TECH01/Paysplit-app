@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	// apidoc is the module-root package that embeds the contract assets.
+	apidoc "github.com/FREE-TECH01/Paysplit-app"
 	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
 	"github.com/FREE-TECH01/Paysplit-app/internal/beneficiaries"
@@ -141,52 +144,59 @@ func New(deps Dependencies) (http.Handler, error) {
 		WriteError(w, r, deps.Logger, MethodNotAllowed("The request method is not allowed for this resource."))
 	})
 
+	// Liveness, readiness, and the documentation surface are deployment
+	// concerns, not part of the versioned API contract, so they sit at the root
+	// where probes and the docs link expect them.
 	router.Get("/healthz", api.health)
 	router.Get("/readyz", api.ready)
 	router.Get("/docs", api.swaggerUI)
 	router.Get("/openapi.yaml", api.serveOpenAPI)
 
-	// An external cron wakes the worker here (spec §15). Without a
-	// credential the route does not exist, so no unauthenticated caller can
-	// drive background work.
-	if api.jobs != nil && api.internalCredential != "" {
-		router.Post("/internal/tick", api.handleInternalTick)
-	}
+	// Everything a client calls lives under the versioned base path the contract
+	// declares (spec §16: "Base path /api/v1").
+	router.Route("/api/v1", func(v1 chi.Router) {
+		// An external cron wakes the worker here (spec §15). Without a
+		// credential the route does not exist, so no unauthenticated caller can
+		// drive background work.
+		if api.jobs != nil && api.internalCredential != "" {
+			v1.Post("/internal/tick", api.handleInternalTick)
+		}
 
-	if api.store != nil && api.jwtSecret != "" {
-		api.authRoutes(router)
-	}
-	if api.admin != nil && api.jwtSecret != "" {
-		api.adminRoutes(router)
-	}
-	if api.kyc != nil {
-		api.kycRoutes(router)
-	}
-	if api.salary != nil {
-		api.salaryRoutes(router)
-		api.paystackWebhookRoutes(router)
-	}
-	if api.wallets != nil {
-		api.walletRoutes(router)
-	}
-	if api.beneficiaries != nil {
-		api.beneficiaryRoutes(router)
-	}
-	if api.splitrules != nil {
-		api.splitRuleRoutes(router)
-	}
-	if api.splitexecutions != nil {
-		api.splitRoutes(router)
-	}
-	if api.history != nil {
-		api.historyRoutes(router)
-	}
-	if api.notifications != nil {
-		api.notificationRoutes(router)
-	}
-	if api.transfers != nil {
-		api.transferRoutes(router)
-	}
+		if api.store != nil && api.jwtSecret != "" {
+			api.authRoutes(v1)
+		}
+		if api.admin != nil && api.jwtSecret != "" {
+			api.adminRoutes(v1)
+		}
+		if api.kyc != nil {
+			api.kycRoutes(v1)
+		}
+		if api.salary != nil {
+			api.salaryRoutes(v1)
+			api.paystackWebhookRoutes(v1)
+		}
+		if api.wallets != nil {
+			api.walletRoutes(v1)
+		}
+		if api.beneficiaries != nil {
+			api.beneficiaryRoutes(v1)
+		}
+		if api.splitrules != nil {
+			api.splitRuleRoutes(v1)
+		}
+		if api.splitexecutions != nil {
+			api.splitRoutes(v1)
+		}
+		if api.history != nil {
+			api.historyRoutes(v1)
+		}
+		if api.notifications != nil {
+			api.notificationRoutes(v1)
+		}
+		if api.transfers != nil {
+			api.transferRoutes(v1)
+		}
+	})
 
 	return router, nil
 }
@@ -242,12 +252,32 @@ func (a *api) health(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// swaggerUI serves the embedded Swagger UI page. It points at /openapi.yaml,
+// the spec this same process serves, so the two can never disagree about where
+// the contract lives.
 func (a *api) swaggerUI(w http.ResponseWriter, r *http.Request) {
-	http.ServeFile(w, r, "/home/freedom/Desktop/my-projects/Paysplit-app/docs/swagger-ui.html")
+	asset, err := fs.ReadFile(apidoc.Assets, "docs/swagger-ui.html")
+	if err != nil {
+		a.logger.Error("swagger ui asset missing", "error", err)
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(asset)
 }
 
+// serveOpenAPI serves the committed contract. It is the document the drift test
+// in contract_test.go reads, so what a client downloads is what the router is
+// checked against.
 func (a *api) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
-	http.ServeFile(w, r, "/home/freedom/Desktop/my-projects/Paysplit-app/openapi.yaml")
+	asset, err := fs.ReadFile(apidoc.Assets, "openapi.yaml")
+	if err != nil {
+		a.logger.Error("openapi asset missing", "error", err)
+		WriteError(w, r, a.logger, Internal(err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	_, _ = w.Write(asset)
 }
 
 func (a *api) ready(w http.ResponseWriter, r *http.Request) {

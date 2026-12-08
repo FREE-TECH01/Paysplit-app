@@ -50,7 +50,7 @@ func idempotencyHarness(t *testing.T) (*countingHandler, func(key, body string) 
 	guarded := api.requireIdempotencyKey(handler)
 
 	do := func(key, body string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/wallets/wr_1/return", strings.NewReader(body))
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/wallets/wr_1/return", strings.NewReader(body))
 		if key != "" {
 			request.Header.Set("Idempotency-Key", key)
 		}

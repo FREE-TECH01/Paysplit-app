@@ -40,7 +40,7 @@ func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 		destinations:  stubDestinations{inUse: true},
 	}
 	router := chi.NewRouter()
-	router.Delete("/beneficiaries/{id}", api.handleBeneficiaryDelete)
+	router.Delete("/api/v1/beneficiaries/{id}", api.handleBeneficiaryDelete)
 
 	beneficiary, err := store.Create(t.Context(), "u_ada", beneficiaries.Input{
 		Name: "Chukwudi", BankCode: "001", AccountNumber: "0123456789",
@@ -50,7 +50,7 @@ func TestBeneficiaryDeleteBlockedByDestination(t *testing.T) {
 	}
 
 	del := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodDelete, "/beneficiaries/"+beneficiary.ID, nil)
+		request := httptest.NewRequest(http.MethodDelete, "/api/v1/beneficiaries/"+beneficiary.ID, nil)
 		request = request.WithContext(context.WithValue(request.Context(), authContextKey{}, authContext{
 			user:    &auth.User{ID: "u_ada"},
 			session: &auth.Session{UserID: "u_ada"},

@@ -13,26 +13,26 @@ import (
 func TestWebhookTriggersOneAutomaticExecution(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
-	if status, body := s.post(t, "/kyc/start",
+	if status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
 		t.Fatalf("kyc status = %d; body = %s", status, body)
 	}
 
 	walletID := createWallet(t, s, access, "Rent")
-	status, body := s.post(t, "/split-rules",
+	status, body := s.post(t, "/api/v1/split-rules",
 		`{"name":"Rent split","wallet_id":"`+walletID+`","fixed_minor":500000,"priority":1}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("create split rule status = %d; body = %s", status, body)
 	}
 	ruleID := splitRuleID(t, body)
-	if status, body = s.post(t, "/split-rules/"+ruleID+"/activate", "", access); status != http.StatusOK {
+	if status, body = s.post(t, "/api/v1/split-rules/"+ruleID+"/activate", "", access); status != http.StatusOK {
 		t.Fatalf("activate status = %d; body = %s", status, body)
 	}
 
 	event := fmt.Sprintf(
 		`{"EventID":"evt-split-1","Type":"charge.success","Reference":"ps-split-1","AmountMinor":25000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
 		accountNumber(t, s, "ada@example.com"))
-	status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret)
+	status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret)
 	if status/100 != 2 {
 		t.Fatalf("webhook status = %d; body = %s", status, resp)
 	}
@@ -63,7 +63,7 @@ func TestWebhookTriggersOneAutomaticExecution(t *testing.T) {
 	}
 
 	// A redelivered webhook is acknowledged without a second execution.
-	if status, resp = s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, resp = s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("replay status = %d; body = %s", status, resp)
 	}
 	if err := s.pool.QueryRow(t.Context(),
