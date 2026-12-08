@@ -81,6 +81,30 @@ func daily(now time.Time) (string, bool) {
 	return now.In(lagos).Format("2006-01-02"), true
 }
 
+// previousPayCycle names the Pay Cycle a monthly summary covers: the month
+// before now's in Africa/Lagos, as "YYYY-MM".
+//
+// The previous month is computed from its year and month rather than with
+// AddDate(0, -1, 0): subtracting a month from the 31st overflows into the
+// current month, so a tick on the last day of every 31-day month would name
+// the wrong month. The scheduler keys the window and the handler aggregates
+// under it, so both read this one function and cannot disagree.
+//
+// It names one month, not a backlog: a process that was down for two full
+// months sends only the most recent previous month when it recovers. That is
+// accepted deliberately -- a summary of a month two pay cycles back is stale
+// enough to mislead, and the notification the User is missing is the one for
+// the month that just closed.
+func previousPayCycle(now time.Time) string {
+	local := now.In(lagos)
+	year, month := local.Year(), int(local.Month())-1
+	if month == 0 {
+		year--
+		month = 12
+	}
+	return fmt.Sprintf("%04d-%02d", year, month)
+}
+
 // monthlySummaryWindow summarizes the previous local month (spec §15). It is
 // due for the whole of the current month in Africa/Lagos, and its key is the
 // month being summarized rather than the day, so the summary is sent exactly
@@ -93,15 +117,5 @@ func daily(now time.Time) (string, bool) {
 // (kind, dedupe_key) is what makes the difference between "due all month" and
 // "sent all month long".
 func monthlySummaryWindow(now time.Time) (string, bool) {
-	// The previous month is computed from its year and month rather than with
-	// AddDate(0, -1, 0): subtracting a month from the 31st overflows into
-	// December, which would name the wrong window on the last day of every
-	// 31-day month.
-	local := now.In(lagos)
-	year, month := local.Year(), int(local.Month())-1
-	if month == 0 {
-		year--
-		month = 12
-	}
-	return fmt.Sprintf("%04d-%02d", year, month), true
+	return previousPayCycle(now), true
 }

@@ -338,7 +338,10 @@ func (r *Runner) remindPayday(ctx context.Context, job Job) error {
 // sendMonthlySummaries sends the previous month's split summary to each User
 // with Salary Payments in that Pay Cycle (spec §13).
 func (r *Runner) sendMonthlySummaries(ctx context.Context, job Job) error {
-	payCycle := job.RunAt.In(lagos).AddDate(0, -1, 0).Format("2006-01")
+	// The Pay Cycle is the month the scheduler keyed this job under, read
+	// through the same helper so the aggregation and the dedupe key can never
+	// name different months.
+	payCycle := previousPayCycle(job.RunAt)
 
 	rows, err := r.pool.Query(ctx,
 		`SELECT user_id, count(*), sum(amount_minor), sum(allocated_minor)

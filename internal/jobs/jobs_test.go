@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -558,6 +559,82 @@ func TestMonthlySummaryCoversThePreviousMonth(t *testing.T) {
 	}
 	if body == "" {
 		t.Fatal("summary body is empty")
+	}
+}
+
+// The monthly summary names the month it summarizes in both its dedupe key and
+// the Pay Cycle it aggregates, and the two have to agree on every day of the
+// year. Subtracting a month with AddDate(0, -1, 0) overflows into the current
+// month whenever the previous month is shorter -- the 31st of March names
+// March, not February -- so the summary would describe a partial current month
+// under a key naming the previous one. These are the days that overflow, and
+// the catch-up path a process that was down on the 1st lands on is exactly the
+// path that hits them.
+func TestMonthlySummaryNamesTheSameMonthOnEveryOverflowDay(t *testing.T) {
+	// day is a tick in Africa/Lagos; want is the Pay Cycle it must summarize.
+	tests := []struct {
+		day  time.Time
+		want string
+	}{
+		{time.Date(2026, 3, 29, 9, 0, 0, 0, lagos), "2026-02"},
+		{time.Date(2026, 3, 31, 9, 0, 0, 0, lagos), "2026-02"},
+		{time.Date(2026, 5, 31, 9, 0, 0, 0, lagos), "2026-04"},
+		{time.Date(2026, 7, 31, 9, 0, 0, 0, lagos), "2026-06"},
+		{time.Date(2026, 10, 31, 9, 0, 0, 0, lagos), "2026-09"},
+		{time.Date(2026, 12, 31, 9, 0, 0, 0, lagos), "2026-11"},
+		// The January boundary, where the previous month belongs to the
+		// previous year.
+		{time.Date(2027, 1, 31, 9, 0, 0, 0, lagos), "2026-12"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.day.Format("2006-01-02"), func(t *testing.T) {
+			runner, pool := newTestRunner(t)
+			ctx := context.Background()
+
+			// The window the scheduler names is the window the handler must
+			// send, so the test drives the job under the real key.
+			window, due := scheduledFor(jobs.DueSchedules(tt.day), jobs.KindMonthlySummary)
+			if !due {
+				t.Fatalf("monthly summary is not due on %s", tt.day)
+			}
+			if window.DedupeKey != tt.want {
+				t.Fatalf("scheduler window = %q, want %q", window.DedupeKey, tt.want)
+			}
+
+			userID := insertUser(t, pool, "overflow-"+tt.day.Format("0102")+"@example.com")
+			if _, err := pool.Exec(ctx,
+				`INSERT INTO salary_payments
+				 (id, user_id, provider, provider_reference, pay_cycle, amount_minor,
+				  allocated_minor, remaining_minor, occurred_at)
+				 VALUES ('sp_overflow_' || $2, $1, 'paystack', 'ref_overflow_' || $2, $3,
+				  250000, 100000, 150000, now())`,
+				userID, tt.day.Format("0102"), tt.want); err != nil {
+				t.Fatalf("insert salary payment: %v", err)
+			}
+
+			if _, err := runner.Enqueue(ctx, jobs.KindMonthlySummary, window.DedupeKey, tt.day); err != nil {
+				t.Fatalf("Enqueue() error = %v", err)
+			}
+			summary, err := runner.RunDue(ctx, tt.day, 10)
+			if err != nil {
+				t.Fatalf("RunDue() error = %v", err)
+			}
+			if summary.Failed > 0 {
+				t.Fatalf("summary job failed: %s", lastJobError(t, pool))
+			}
+
+			var body string
+			if err := pool.QueryRow(ctx,
+				`SELECT body FROM notifications
+				 WHERE user_id = $1 AND event_key = $2 AND channel = 'in_app'`,
+				userID, "monthly_split_summary:"+tt.want).Scan(&body); err != nil {
+				t.Fatalf("no summary sent for %s under %q: %v", tt.day, tt.want, err)
+			}
+			if !strings.Contains(body, "In "+tt.want+" ") {
+				t.Errorf("summary body %q does not describe Pay Cycle %s, the month the dedupe key names", body, tt.want)
+			}
+		})
 	}
 }
 
