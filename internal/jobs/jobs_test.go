@@ -84,9 +84,11 @@ func TestDueSchedulesFollowTheSpecifiedIntervals(t *testing.T) {
 	}
 }
 
-// The monthly summary is pinned to the 1st of the month in Africa/Lagos: a tick
-// that runs on the 2nd or later in the month does not fire it (issue 24).
-func TestMonthlySummaryIsDueOnlyOnTheFirstOfTheMonth(t *testing.T) {
+// The monthly summary is due for the whole month it summarizes, in
+// Africa/Lagos, keyed by that month: a tick on the 1st fires it in normal
+// operation, and a process that was down on the 1st still catches up later in
+// the month instead of silently dropping the notification.
+func TestMonthlySummaryIsDueForTheWholeMonthItSummarizes(t *testing.T) {
 	first, ok := scheduledFor(jobs.DueSchedules(time.Date(2026, 12, 1, 0, 5, 0, 0, lagos)), jobs.KindMonthlySummary)
 	if !ok {
 		t.Fatal("monthly summary is not due on the 1st of the month")
@@ -95,19 +97,26 @@ func TestMonthlySummaryIsDueOnlyOnTheFirstOfTheMonth(t *testing.T) {
 		t.Errorf("monthly summary window = %q, want 2026-11", first.DedupeKey)
 	}
 
-	// Every other day of the month, including the very next day, is not due.
+	// Later in the same month the same window is still named, so a missed 1st
+	// is recovered. The window is the month being summarized, never the day.
 	for _, day := range []time.Time{
 		time.Date(2026, 12, 2, 0, 5, 0, 0, lagos),
 		time.Date(2026, 12, 2, 13, 30, 0, 0, lagos),
 		time.Date(2026, 12, 15, 13, 0, 0, 0, lagos),
 		time.Date(2026, 12, 31, 23, 59, 0, 0, lagos),
 	} {
-		if _, ok := scheduledFor(jobs.DueSchedules(day), jobs.KindMonthlySummary); ok {
-			t.Errorf("monthly summary is due on %s, want only the 1st", day.In(lagos).Format(time.RFC3339))
+		later, ok := scheduledFor(jobs.DueSchedules(day), jobs.KindMonthlySummary)
+		if !ok {
+			t.Errorf("monthly summary is not due on %s, want a catch-up", day.In(lagos).Format(time.RFC3339))
+			continue
+		}
+		if later.DedupeKey != "2026-11" {
+			t.Errorf("monthly summary window on %s = %q, want 2026-11", day.In(lagos).Format(time.RFC3339), later.DedupeKey)
 		}
 	}
 
-	// The 1st opens a new window each month, naming the month it closes.
+	// The month rolls over on the 1st in Lagos, opening a new window that names
+	// the month just closed.
 	january, ok := scheduledFor(jobs.DueSchedules(time.Date(2027, 1, 1, 6, 0, 0, 0, lagos)), jobs.KindMonthlySummary)
 	if !ok {
 		t.Fatal("monthly summary is not due on 1 January")
@@ -116,50 +125,96 @@ func TestMonthlySummaryIsDueOnlyOnTheFirstOfTheMonth(t *testing.T) {
 		t.Errorf("1 January window = %q, want 2026-12", january.DedupeKey)
 	}
 
-	// "The 1st" means the 1st in Lagos, not in UTC. The evening of the 30th UTC
-	// is already the 1st in Lagos and is due; the evening of the 1st UTC is
-	// already the 2nd in Lagos and is not.
+	// The month is a Lagos month, not a UTC one. The evening of the 30th UTC is
+	// already December in Lagos and summarizes November; the evening of the 31st
+	// UTC is already January in Lagos and summarizes December.
 	lateOnTheThirtieth := time.Date(2026, 11, 30, 23, 30, 0, 0, time.UTC)
-	if _, ok := scheduledFor(jobs.DueSchedules(lateOnTheThirtieth), jobs.KindMonthlySummary); !ok {
-		t.Errorf("%s is the 1st in Lagos and is due", lateOnTheThirtieth)
+	november, ok := scheduledFor(jobs.DueSchedules(lateOnTheThirtieth), jobs.KindMonthlySummary)
+	if !ok {
+		t.Fatalf("%s is December in Lagos and is due", lateOnTheThirtieth)
 	}
-	lateOnTheFirst := time.Date(2026, 12, 1, 23, 30, 0, 0, time.UTC)
-	if _, ok := scheduledFor(jobs.DueSchedules(lateOnTheFirst), jobs.KindMonthlySummary); ok {
-		t.Errorf("%s is already the 2nd in Lagos and is not due", lateOnTheFirst)
+	if november.DedupeKey != "2026-11" {
+		t.Errorf("%s window = %q, want 2026-11", lateOnTheThirtieth, november.DedupeKey)
+	}
+	lateOnTheThirtyFirst := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
+	december, ok := scheduledFor(jobs.DueSchedules(lateOnTheThirtyFirst), jobs.KindMonthlySummary)
+	if !ok {
+		t.Fatalf("%s is January in Lagos and is due", lateOnTheThirtyFirst)
+	}
+	if december.DedupeKey != "2026-12" {
+		t.Errorf("%s window = %q, want 2026-12", lateOnTheThirtyFirst, december.DedupeKey)
 	}
 }
 
-// A tick on the 2nd queues no monthly summary, and the same tick on the 1st
-// does: last month's summary is sent on the 1st or not at all (issue 24).
-func TestTickSchedulesTheMonthlySummaryOnlyOnTheFirst(t *testing.T) {
+// The monthly summary is sent once per calendar month: a tick on the 1st sends
+// it, and later ticks in the same month queue nothing new because the window
+// they name has already been sent (issue 24).
+func TestTickSendsTheMonthlySummaryOncePerMonth(t *testing.T) {
 	runner, pool := newTestRunner(t)
 	ctx := context.Background()
 
-	var summaries int
-	runner.Register(jobs.KindMonthlySummary, func(context.Context, jobs.Job) error {
-		summaries++
+	var windows []string
+	runner.Register(jobs.KindMonthlySummary, func(_ context.Context, job jobs.Job) error {
+		windows = append(windows, job.DedupeKey)
 		return nil
 	})
 
-	if _, err := runner.Tick(ctx, time.Date(2026, 12, 2, 9, 0, 0, 0, lagos)); err != nil {
-		t.Fatalf("Tick() on the 2nd error = %v", err)
+	if _, err := runner.Tick(ctx, time.Date(2026, 12, 1, 9, 0, 0, 0, lagos)); err != nil {
+		t.Fatalf("Tick() on the 1st error = %v", err)
 	}
-	if summaries != 0 {
-		t.Errorf("monthly summary ran %d times on the 2nd, want 0", summaries)
+	if len(windows) != 1 || windows[0] != "2026-11" {
+		t.Fatalf("monthly summary windows after the 1st = %v, want [2026-11]", windows)
+	}
+
+	// Later ticks in December name the same window, which has already been
+	// sent, so they add neither work nor a queue row.
+	for _, later := range []time.Time{
+		time.Date(2026, 12, 2, 9, 0, 0, 0, lagos),
+		time.Date(2026, 12, 15, 9, 0, 0, 0, lagos),
+		time.Date(2026, 12, 31, 23, 0, 0, 0, lagos),
+	} {
+		if _, err := runner.Tick(ctx, later); err != nil {
+			t.Fatalf("Tick() on %s error = %v", later.Format(time.RFC3339), err)
+		}
+	}
+	if len(windows) != 1 {
+		t.Errorf("monthly summary ran %d times in December, want 1", len(windows))
 	}
 	var queued int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1`, jobs.KindMonthlySummary).Scan(&queued); err != nil {
 		t.Fatalf("count summary jobs: %v", err)
 	}
-	if queued != 0 {
-		t.Errorf("monthly summary was queued on the 2nd: %d rows, want 0", queued)
+	if queued != 1 {
+		t.Errorf("monthly summary queue rows after December = %d, want 1", queued)
 	}
 
-	if _, err := runner.Tick(ctx, time.Date(2026, 12, 1, 9, 0, 0, 0, lagos)); err != nil {
-		t.Fatalf("Tick() on the 1st error = %v", err)
+	// January closes December, so it is a window of its own.
+	if _, err := runner.Tick(ctx, time.Date(2027, 1, 1, 9, 0, 0, 0, lagos)); err != nil {
+		t.Fatalf("Tick() on 1 January error = %v", err)
 	}
-	if summaries != 1 {
-		t.Errorf("monthly summary ran %d times on the 1st, want 1", summaries)
+	if len(windows) != 2 || windows[1] != "2026-12" {
+		t.Errorf("monthly summary windows after January = %v, want [2026-11 2026-12]", windows)
+	}
+}
+
+// A process that was down on the 1st still sends last month's summary later in
+// the month, rather than dropping a user-facing notification for good.
+func TestTickCatchesUpAMonthlySummaryMissedOnTheFirst(t *testing.T) {
+	runner, _ := newTestRunner(t)
+	ctx := context.Background()
+
+	var windows []string
+	runner.Register(jobs.KindMonthlySummary, func(_ context.Context, job jobs.Job) error {
+		windows = append(windows, job.DedupeKey)
+		return nil
+	})
+
+	// The first tick of December happens on the 15th.
+	if _, err := runner.Tick(ctx, time.Date(2026, 12, 15, 9, 0, 0, 0, lagos)); err != nil {
+		t.Fatalf("Tick() on the 15th error = %v", err)
+	}
+	if len(windows) != 1 || windows[0] != "2026-11" {
+		t.Fatalf("monthly summary windows after a late first tick = %v, want [2026-11]", windows)
 	}
 }
 

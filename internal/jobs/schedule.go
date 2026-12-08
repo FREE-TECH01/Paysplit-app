@@ -1,6 +1,9 @@
 package jobs
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // lagos is Africa/Lagos. It has observed a fixed UTC+1 offset with no daylight
 // saving since 1919, so a fixed zone keeps the schedule exact without relying
@@ -78,14 +81,27 @@ func daily(now time.Time) (string, bool) {
 	return now.In(lagos).Format("2006-01-02"), true
 }
 
-// monthlySummaryWindow summarizes the previous local month and is due only on
-// the 1st of the month in Africa/Lagos (spec §15), so a tick that runs on the
-// 2nd or later does not fire it. The key names the month being summarized, so
-// the summary is sent once per month.
+// monthlySummaryWindow summarizes the previous local month (spec §15). It is
+// due for the whole of the current month in Africa/Lagos, and its key is the
+// month being summarized rather than the day, so the summary is sent exactly
+// once per calendar month however many ticks fall in it.
+//
+// Being due from the 1st onward is deliberate. On the 1st it fires when the
+// scheduler is up, which is the behaviour the spec asks for; a process that was
+// down on the 1st recovers the month's summary on its next tick instead of
+// dropping a user-facing notification for good. The enqueue dedupe on
+// (kind, dedupe_key) is what makes the difference between "due all month" and
+// "sent all month long".
 func monthlySummaryWindow(now time.Time) (string, bool) {
+	// The previous month is computed from its year and month rather than with
+	// AddDate(0, -1, 0): subtracting a month from the 31st overflows into
+	// December, which would name the wrong window on the last day of every
+	// 31-day month.
 	local := now.In(lagos)
-	if local.Day() != 1 {
-		return "", false
+	year, month := local.Year(), int(local.Month())-1
+	if month == 0 {
+		year--
+		month = 12
 	}
-	return local.AddDate(0, -1, 0).Format("2006-01"), true
+	return fmt.Sprintf("%04d-%02d", year, month), true
 }
