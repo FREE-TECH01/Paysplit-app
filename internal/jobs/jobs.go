@@ -60,6 +60,7 @@ const (
 	KindTransferRetry        Kind = "transfer_retry"
 	KindTransferReconcile    Kind = "transfer_reconcile"
 	KindDVAReconcile         Kind = "dva_reconcile"
+	KindLedgerReconcile      Kind = "ledger_reconcile"
 	KindSalaryProvisionRetry Kind = "salary_provision_retry"
 	KindPaydayReminder       Kind = "payday_reminder"
 	KindMonthlySummary       Kind = "monthly_summary"

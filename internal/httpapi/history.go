@@ -156,7 +156,7 @@ func (a *api) handleStatement(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf("attachment; filename=\"statement-%s-%s.csv\"",
-			statement.From.Format("20060102"), statement.To.Format("20060102")))
+			formatStatementDay(statement.From), formatStatementDay(statement.To)))
 	w.WriteHeader(http.StatusOK)
 	writeStatementCSV(w, statement)
 }
@@ -167,7 +167,7 @@ func writeStatementCSV(w http.ResponseWriter, statement *history.Statement) {
 	_ = writer.Write([]string{"opening", "", "", "", "", "", statement.Currency,
 		strconv.FormatInt(statement.OpeningBalance, 10)})
 	for _, movement := range statement.Movements {
-		_ = writer.Write([]string{"movement", movement.CreatedAt.UTC().Format(time.RFC3339),
+		_ = writer.Write([]string{"movement", formatTimestamp(movement.CreatedAt),
 			movement.Reference, movement.Description, movement.Direction,
 			strconv.FormatInt(movement.AmountMinor, 10), movement.Currency,
 			strconv.FormatInt(movement.BalanceAfter, 10)})
@@ -244,12 +244,14 @@ func parseHistoryCursor(raw string) (*history.Cursor, error) {
 	return &history.Cursor{CreatedAt: payload.CreatedAt, ID: payload.ID}, nil
 }
 
-// encodeHistoryCursor encodes the cursor a page ends with.
+// encodeHistoryCursor encodes the cursor a page ends with. The moment it
+// carries is normalised to UTC like every other timestamp on the wire, so a
+// cursor a client keeps does not encode the zone the API happened to run in.
 func encodeHistoryCursor(transaction *history.Transaction) (string, error) {
 	encoded, err := json.Marshal(struct {
 		CreatedAt time.Time `json:"created_at"`
 		ID        string    `json:"id"`
-	}{transaction.CreatedAt, transaction.ID})
+	}{transaction.CreatedAt.UTC(), transaction.ID})
 	if err != nil {
 		return "", err
 	}
@@ -277,7 +279,7 @@ func transactionPayload(transaction *history.Transaction) map[string]any {
 		"destination":        transaction.Destination,
 		"status":             transaction.Status,
 		"provider_reference": transaction.ProviderReference,
-		"created_at":         transaction.CreatedAt.Format(time.RFC3339),
+		"created_at":         formatTimestamp(transaction.CreatedAt),
 	}
 }
 
