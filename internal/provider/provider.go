@@ -11,8 +11,13 @@ import (
 )
 
 var (
-	// ErrProviderUnavailable signals a timeout or provider 5xx. The KYC and
-	// Transfer slices map it to the transient provider_unavailable outcome.
+	// ErrProviderUnavailable signals a provider call that produced no usable
+	// answer: a timeout, a 5xx, or a transport failure. Callers that retry
+	// treat it as transient. Everything else an adapter returns -- a refusal,
+	// a malformed body, a rejected request -- is deliberately *not* wrapped in
+	// it, because retrying those cannot help and would charge the same bad
+	// attempt over and over. The two sentinels below narrow this one where the
+	// caller has to know whether the answer is unknown or merely broken.
 	ErrProviderUnavailable = errors.New("provider unavailable")
 	// ErrProviderTimeout narrows ErrProviderUnavailable to a call that did
 	// not complete in time. The answer is unknown, so the attempt is

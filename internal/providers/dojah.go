@@ -112,11 +112,16 @@ type dojahVerifyResponse struct {
 	} `json:"data"`
 }
 
-// VerifyIdentity runs one combined identity and selfie check. A timeout or a
-// provider 5xx is provider.ErrProviderUnavailable, narrowed to a timeout or a
-// server error so the caller can tell an unknown answer from a broken one;
-// any other failure is a plain error, which the failure classifier treats as
-// terminal instead of retrying forever.
+// VerifyIdentity runs one combined identity and selfie check. A call that
+// produced no usable answer is provider.ErrProviderUnavailable, narrowed to a
+// timeout or a server error so the caller can tell an unknown answer from a
+// broken one; a transport failure is the same sentinel un-narrowed, because the
+// caller cannot prove whether Dojah saw the request.
+//
+// A refusal and a malformed body are plain errors, not that sentinel. They are
+// answers about this submission -- the identifier was rejected, the response
+// could not be read -- so retrying them cannot help, and the KYC slice fails
+// the attempt instead of retrying forever.
 func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.VerificationRequest) (provider.VerificationResult, error) {
 	payload, err := json.Marshal(dojahVerificationRequest{
 		identifierType: string(request.IdentifierType),
