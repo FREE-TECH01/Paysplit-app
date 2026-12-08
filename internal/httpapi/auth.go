@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -103,18 +102,15 @@ func authFromContext(ctx context.Context) (authContext, bool) {
 }
 
 func userPayload(user *auth.User) map[string]any {
-	var verifiedAt any
-	if user.EmailVerifiedAt != nil {
-		verifiedAt = user.EmailVerifiedAt.UTC().Format(time.RFC3339)
-	}
+	verifiedAt := formatOptionalTimestamp(user.EmailVerifiedAt)
 	return map[string]any{
 		"id":                user.ID,
 		"first_name":        user.FirstName,
 		"last_name":         user.LastName,
 		"email":             user.Email,
 		"email_verified_at": verifiedAt,
-		"created_at":        user.CreatedAt.UTC().Format(time.RFC3339),
-		"updated_at":        user.UpdatedAt.UTC().Format(time.RFC3339),
+		"created_at":        formatTimestamp(user.CreatedAt),
+		"updated_at":        formatTimestamp(user.UpdatedAt),
 	}
 }
 

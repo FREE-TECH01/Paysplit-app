@@ -60,12 +60,14 @@ func parsePostingCursor(raw string) (*wallets.PostingCursor, error) {
 	return &wallets.PostingCursor{CreatedAt: payload.CreatedAt, ID: payload.ID}, nil
 }
 
-// encodePostingCursor encodes the cursor a page ends with.
+// encodePostingCursor encodes the cursor a page ends with. The moment it
+// carries is normalised to UTC like every other timestamp on the wire, so a
+// cursor a client keeps does not encode the zone the API happened to run in.
 func encodePostingCursor(posting wallets.Posting) (string, error) {
 	encoded, err := json.Marshal(struct {
 		CreatedAt time.Time `json:"created_at"`
 		ID        string    `json:"id"`
-	}{posting.CreatedAt, posting.ID})
+	}{posting.CreatedAt.UTC(), posting.ID})
 	if err != nil {
 		return "", err
 	}
@@ -273,7 +275,7 @@ func (a *api) handleWalletTransactions(w http.ResponseWriter, r *http.Request) {
 			"amount_minor":     movement.AmountMinor,
 			"account":          movement.Account,
 			"currency":         wallets.Currency,
-			"created_at":       movement.CreatedAt.UTC().Format(time.RFC3339),
+			"created_at":       formatTimestamp(movement.CreatedAt),
 		})
 	}
 	body := map[string]any{"postings": postings}
@@ -326,7 +328,7 @@ func (a *api) handleWalletReturn(w http.ResponseWriter, r *http.Request) {
 		"amount_minor": ret.AmountMinor,
 		"currency":     wallets.Currency,
 		"status":       ret.Status,
-		"created_at":   ret.CreatedAt.Format(time.RFC3339),
+		"created_at":   formatTimestamp(ret.CreatedAt),
 	}})
 }
 

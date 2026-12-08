@@ -84,10 +84,7 @@ func (a *api) adminAuthenticate(next http.Handler) http.Handler {
 }
 
 func adminUserSummaryPayload(user admin.UserSummary) map[string]any {
-	var verifiedAt any
-	if user.EmailVerifiedAt != nil {
-		verifiedAt = user.EmailVerifiedAt.UTC().Format(time.RFC3339)
-	}
+	verifiedAt := formatOptionalTimestamp(user.EmailVerifiedAt)
 	return map[string]any{
 		"id":                    user.ID,
 		"first_name":            user.FirstName,
@@ -96,7 +93,7 @@ func adminUserSummaryPayload(user admin.UserSummary) map[string]any {
 		"email_verified_at":     verifiedAt,
 		"kyc_status":            user.KYCStatus,
 		"salary_account_status": user.SalaryAccountStatus,
-		"created_at":            user.CreatedAt.UTC().Format(time.RFC3339),
+		"created_at":            formatTimestamp(user.CreatedAt),
 	}
 }
 
@@ -121,10 +118,7 @@ func adminUserDetailPayload(detail *admin.UserDetail) map[string]any {
 }
 
 func adminPayInPayload(payIn *admin.PayIn) map[string]any {
-	var confirmedAt any
-	if payIn.ConfirmedAt != nil {
-		confirmedAt = payIn.ConfirmedAt.UTC().Format(time.RFC3339)
-	}
+	confirmedAt := formatOptionalTimestamp(payIn.ConfirmedAt)
 	payload := map[string]any{
 		"id":                    payIn.ID,
 		"user_id":               payIn.UserID,
@@ -138,8 +132,8 @@ func adminPayInPayload(payIn *admin.PayIn) map[string]any {
 		"demo_bank_url":         payIn.DemoBankURL,
 		"test_mode":             payIn.TestMode,
 		"salary_payment_id":     nullableString(payIn.SalaryPaymentID),
-		"created_at":            payIn.CreatedAt.UTC().Format(time.RFC3339),
-		"updated_at":            payIn.UpdatedAt.UTC().Format(time.RFC3339),
+		"created_at":            formatTimestamp(payIn.CreatedAt),
+		"updated_at":            formatTimestamp(payIn.UpdatedAt),
 		"confirmed_at":          confirmedAt,
 	}
 	return payload
@@ -190,8 +184,8 @@ func adminSelfPayload(user *auth.User) map[string]any {
 		"last_name":  user.LastName,
 		"email":      user.Email,
 		"role":       user.Role,
-		"created_at": user.CreatedAt.UTC().Format(time.RFC3339),
-		"updated_at": user.UpdatedAt.UTC().Format(time.RFC3339),
+		"created_at": formatTimestamp(user.CreatedAt),
+		"updated_at": formatTimestamp(user.UpdatedAt),
 	}
 }
 
@@ -318,8 +312,8 @@ func (a *api) handleAdminSalaryTransactions(w http.ResponseWriter, r *http.Reque
 			"remaining_minor":        tx.RemainingMinor,
 			"currency":               tx.Currency,
 			"split_execution_status": tx.SplitExecutionStatus,
-			"occurred_at":            tx.OccurredAt.UTC().Format(time.RFC3339),
-			"created_at":             tx.CreatedAt.UTC().Format(time.RFC3339),
+			"occurred_at":            formatTimestamp(tx.OccurredAt),
+			"created_at":             formatTimestamp(tx.CreatedAt),
 		}
 		payload = append(payload, entry)
 	}
