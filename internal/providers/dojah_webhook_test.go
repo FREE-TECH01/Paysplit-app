@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/provider"
@@ -91,6 +92,35 @@ func TestDojahRefusesACallbackItCannotVerify(t *testing.T) {
 				t.Errorf("ParseWebhook() error = %v, want ErrInvalidWebhookSignature", err)
 			}
 		})
+	}
+}
+
+// A callback that arrives without the expected header is the normal outcome of
+// pointing PaySplit at a real Dojah webhook, because Dojah publishes no
+// signature scheme of its own. The refusal is therefore a configuration
+// signal, and the error the handler logs has to say which header was expected
+// and that the scheme is PaySplit's rather than Dojah's.
+func TestDojahExplainsItsOwnSignatureSchemeWhenTheHeaderIsMissing(t *testing.T) {
+	body, err := os.ReadFile("testdata/dojah-webhook-approved.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	verification := newDojahForWebhooks(t, "dojah-webhook-secret")
+
+	_, err = verification.ParseWebhook(context.Background(), http.Header{}, body)
+	if !errors.Is(err, provider.ErrInvalidWebhookSignature) {
+		t.Fatalf("ParseWebhook() error = %v, want ErrInvalidWebhookSignature", err)
+	}
+	message := err.Error()
+	for _, want := range []string{providers.DojahSignatureHeader, "PaySplit", "Dojah"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("rejection %q does not mention %q", message, want)
+		}
+	}
+
+	// The secret is never part of the explanation: the rejection is logged.
+	if strings.Contains(message, "dojah-webhook-secret") {
+		t.Errorf("rejection leaks the webhook secret: %q", message)
 	}
 }
 

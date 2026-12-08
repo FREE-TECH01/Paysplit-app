@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -113,6 +114,17 @@ func (a *api) handleDojahWebhook(w http.ResponseWriter, r *http.Request) {
 	event, err := a.verification.ParseWebhook(r.Context(), r.Header, body)
 	if err != nil {
 		if errors.Is(err, provider.ErrInvalidWebhookSignature) {
+			// A refused callback is a 401 with no body detail, and this is the
+			// only place an operator sees why. The verification provider owns
+			// the scheme and says which header it expected, so the reason is
+			// logged rather than dropped: Dojah publishes no signature of its
+			// own, and an unconfigured webhook otherwise looks like a broken
+			// endpoint rather than one nobody told to sign.
+			a.logger.Warn("verification webhook rejected",
+				"request_id", RequestIDFromContext(r.Context()),
+				"error_type", fmt.Sprintf("%T", err),
+				"reason", err.Error(),
+			)
 			WriteError(w, r, a.logger, Unauthorized("The webhook signature is invalid."))
 			return
 		}
