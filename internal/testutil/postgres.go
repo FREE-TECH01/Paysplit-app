@@ -31,6 +31,15 @@ func Postgres(t *testing.T) (*pgxpool.Pool, string) {
 	if baseDSN == "" {
 		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL integration test")
 	}
+	pool, dsn := postgres(t, baseDSN)
+	return pool, dsn
+}
+
+// postgres opens the isolated schema the tests run in. It is the one body both
+// Postgres and PostgresIfConfigured go through, so the two cannot drift about
+// what a configured database actually gets.
+func postgres(t *testing.T, baseDSN string) (*pgxpool.Pool, string) {
+	t.Helper()
 
 	ctx := context.Background()
 	admin, err := pgx.Connect(ctx, baseDSN)
@@ -64,6 +73,29 @@ func Postgres(t *testing.T) (*pgxpool.Pool, string) {
 	t.Cleanup(pool.Close)
 
 	return pool, dsn
+}
+
+// UnconnectedPool returns a lazy pool that opens no connection, for tests that
+// need a *pgxpool.Pool to construct a component but never query through it.
+//
+// The distinction that matters is between a component that takes a pool and one
+// that reads from it. Constructing a store only holds the handle; pgxpool dials
+// on first use. A test that walks a router's mounted routes therefore needs the
+// handle and not a server, and skipping such a test because no PostgreSQL is
+// configured hides a defect in the check rather than an absence of a database.
+func UnconnectedPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	config, err := pgxpool.ParseConfig("postgres://postgres@127.0.0.1:1/paysplit?connect_timeout=1")
+	if err != nil {
+		t.Fatalf("parse unconnected pool config: %v", err)
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("create unconnected pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
 }
 
 // PoolWithoutServer returns a lazy pool pointed at a closed port. It is used to

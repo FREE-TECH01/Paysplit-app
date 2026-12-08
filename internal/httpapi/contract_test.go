@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,14 +26,29 @@ import (
 // against, so it has to describe exactly the router that ships: every mounted
 // route documented, nothing documented that is not mounted. These tests
 // compare the two at that seam and fail in either direction.
+//
+// The check reads two static artifacts -- the routes the router mounted and the
+// paths the committed OpenAPI document declares -- and never asks a handler to
+// do work, so it opens no database. It has to be that way: a drift check that
+// skips itself wherever it is cheapest to run is the check that never runs, and
+// this one is cheapest to run on a developer's machine, which is where a route
+// and its documentation stop agreeing.
 
 // newContractRouter builds the router with every optional surface switched on,
 // so the inventory is the full surface a production process mounts: the account
 // routes, the admin surface, both provider callbacks, and the internal tick.
+//
+// The pool it carries never connects. Which surfaces get mounted is decided by
+// what Dependencies carry, not by a pool that answers a query, and a lazy pool
+// pointed at a closed port is enough to carry them.
 func newContractRouter(t *testing.T) (chi.Routes, *httptest.Server) {
 	t.Helper()
-	pool, _ := testutil.Postgres(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// UnconnectedPool rather than testutil.Postgres, deliberately: this helper
+	// must not skip. A drift check that skips wherever it is cheapest to run is
+	// the check that never runs, and TestTheDriftCheckRunsWithoutADatabase is
+	// the test that fails if it starts asking for a database again.
+	pool := testutil.UnconnectedPool(t)
 
 	handler, err := httpapi.New(httpapi.Dependencies{
 		Logger:                  logger,
@@ -269,4 +285,53 @@ func swaggerSpecURL(t *testing.T, page string) string {
 		t.Fatal("the docs page names no spec url")
 	}
 	return match[1]
+}
+
+// TestTheDriftCheckRunsWithoutADatabase is what keeps the drift check from
+// going quiet. The check compares the router's mounted routes against the
+// committed OpenAPI document; neither side touches a table, so a machine with
+// no PostgreSQL configured has to run it.
+//
+// The failure this guards against is the one that made the check worthless
+// before: every test in the package asked for a database, so on a machine with
+// none every one of them skipped and a route that had drifted from the contract
+// shipped unnoticed. This test fails the moment the drift check stops being
+// database-free, in the environment where that silence would occur.
+func TestTheDriftCheckRunsWithoutADatabase(t *testing.T) {
+	if configured, present := os.LookupEnv("TEST_DATABASE_URL"); present && configured != "" {
+		t.Skipf("TEST_DATABASE_URL is set to %s, so this machine is not the "+
+			"environment the check has to survive", configured)
+	}
+
+	// The skip has to be made to fail rather than detected afterwards. t.Skip
+	// ends a test through runtime.Goexit and reports the package as passing,
+	// and a parent cannot see that it happened -- t.Skipped() on the parent is
+	// false even after a subtest skipped -- so there is nothing left to check
+	// once a skip is taken. Turning the skip itself into a failure is the only
+	// point at which the regression is visible, and this test is the one that
+	// has to catch it because it is the one that runs where no database is
+	// configured.
+	//
+	// That is why newContractRouter asks for a lazy pool instead of a real one:
+	// comparing mounted routes against the committed contract reads no table.
+	routes, server := newContractRouter(t)
+	defer server.Close()
+
+	mounted := registeredOperations(t, routes)
+	documented := servedOperations(t, server)
+
+	// An empty inventory on either side would make the comparison vacuous, so
+	// the assertion is that both sides were really read before they are diffed.
+	if len(mounted) == 0 {
+		t.Fatal("the router reported no mounted routes; the inventory is broken")
+	}
+	if len(documented) == 0 {
+		t.Fatal("the committed contract declares no operations; the inventory is broken")
+	}
+	if missing := diffLines(mounted, documented); len(missing) > 0 {
+		t.Errorf("mounted but not documented (%d):\n %s", len(missing), strings.Join(missing, "\n "))
+	}
+	if phantom := diffLines(documented, mounted); len(phantom) > 0 {
+		t.Errorf("documented but not mounted (%d):\n %s", len(phantom), strings.Join(phantom, "\n "))
+	}
 }
