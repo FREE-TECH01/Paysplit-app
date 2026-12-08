@@ -111,6 +111,49 @@ func (s *kycServer) postWebhook(t *testing.T, body, signature string) (int, []by
 
 const startBody = `{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`
 
+// approvedWebhookEvent is a callback that approves and carries the evidence the
+// approval rests on.
+func approvedWebhookEvent(reference string) string {
+	return `{"ProviderReference":"` + reference + `","Status":"approved","IdentityFound":true,"MatchScore":100}`
+}
+
+// A callback is the path a real Dojah integration resolves on, so the approval
+// rule has to bite there too: an event that approves without saying it found an
+// identity and how well the selfie matched must leave the User unverified, or
+// the eligibility gate is bypassed by posting to the webhook route.
+func TestKYCWebhookApprovalNeedsEvidence(t *testing.T) {
+	for name, event := range map[string]string{
+		"no evidence at all":         `{"ProviderReference":"dojah-unevidenced","Status":"approved"}`,
+		"identity not found":         `{"ProviderReference":"dojah-unevidenced","Status":"approved","IdentityFound":false,"MatchScore":100}`,
+		"selfie below the threshold": `{"ProviderReference":"dojah-unevidenced","Status":"approved","IdentityFound":true,"MatchScore":10}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newKYCServer(t)
+			access := s.verifiedUser(t, "ada@example.com")
+			s.verification.QueueResult(provider.VerificationResult{
+				ProviderReference: "dojah-unevidenced",
+				Status:            provider.VerificationPendingReview,
+			})
+			if status, body := s.post(t, "/api/v1/kyc/start", startBody, access); status != http.StatusOK {
+				t.Fatalf("start status = %d, want 200; body = %s", status, body)
+			}
+
+			status, body := s.postWebhook(t, event, webhookSecret)
+			if status != http.StatusOK {
+				t.Fatalf("webhook status = %d, want 200; body = %s", status, body)
+			}
+			if got := decodeKYC(t, body); got.Status != "action_required" {
+				t.Errorf("status after an unevidenced approval = %q, want action_required", got.Status)
+			}
+
+			_, body = s.get(t, "/api/v1/kyc/status", access)
+			if got := decodeKYC(t, body); got.Status == "approved" {
+				t.Error("status endpoint reports approved after an unevidenced approval")
+			}
+		})
+	}
+}
+
 func TestKYCStartApprovedAndStatus(t *testing.T) {
 	s := newKYCServer(t)
 	access := s.verifiedUser(t, "ada@example.com")
@@ -251,7 +294,7 @@ func TestKYCWebhookUpdatesPendingReview(t *testing.T) {
 		t.Fatalf("status = %q, want pending_review", got.Status)
 	}
 
-	event := `{"ProviderReference":"dojah-pending","Status":"approved","Reason":""}`
+	event := approvedWebhookEvent("dojah-pending")
 	status, body = s.postWebhook(t, event, webhookSecret)
 	if status != http.StatusOK {
 		t.Fatalf("webhook status = %d, want 200; body = %s", status, body)
@@ -277,7 +320,7 @@ func TestKYCWebhookIsIdempotent(t *testing.T) {
 		t.Fatalf("start status = %d; body = %s", status, body)
 	}
 
-	event := `{"ProviderReference":"dojah-dup","Status":"approved","Reason":""}`
+	event := approvedWebhookEvent("dojah-dup")
 	for i := 0; i < 2; i++ {
 		status, body := s.postWebhook(t, event, webhookSecret)
 		if status != http.StatusOK {

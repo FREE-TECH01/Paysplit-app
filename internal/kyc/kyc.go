@@ -129,6 +129,32 @@ func isAwaiting(status string) bool {
 	return status == string(provider.VerificationPendingReview) || status == string(provider.VerificationInProgress)
 }
 
+// decideApproval is the rule an approval rests on, and the synchronous answer
+// and the asynchronous callback are both held to it. Approval needs an identity
+// the provider resolved AND a selfie match at or above the threshold: a match
+// score with no identity behind it proves nothing, and neither does a verdict
+// the provider sent with no evidence behind it, which is what a callback can
+// carry. Both shortfalls are retryable, which is what lets the User correct the
+// identifier instead of being rejected outright (spec section 5).
+func (s *Store) decideApproval(status provider.VerificationStatus, reason string, identityFound bool, matchScore int) (provider.VerificationStatus, string) {
+	if status != provider.VerificationApproved {
+		return status, reason
+	}
+	if !identityFound {
+		if reason == "" {
+			reason = "identity not found"
+		}
+		return provider.VerificationActionRequired, reason
+	}
+	if matchScore < s.matchThreshold {
+		if reason == "" {
+			reason = "selfie match below threshold"
+		}
+		return provider.VerificationActionRequired, reason
+	}
+	return status, reason
+}
+
 func validateInput(input StartInput) (idType string, identifier string, err error) {
 	idType = strings.ToLower(strings.TrimSpace(input.IdentifierType))
 	if idType != string(provider.IdentifierBVN) && idType != string(provider.IdentifierNIN) {
@@ -189,24 +215,7 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 		return nil, fmt.Errorf("%w: provider returned an unknown status %q", ErrValidation, result.Status)
 	}
 
-	// Approval is the provider's verdict only when it also resolved the
-	// identity: a match score with no identity behind it proves nothing. Both
-	// shortfalls are retryable, which is what lets the User correct the
-	// identifier instead of being rejected outright (spec section 5).
-	outcome := string(result.Status)
-	reason := result.Reason
-	if outcome == string(provider.VerificationApproved) && !result.IdentityFound {
-		outcome = string(provider.VerificationActionRequired)
-		if reason == "" {
-			reason = "identity not found"
-		}
-	}
-	if outcome == string(provider.VerificationApproved) && result.MatchScore < s.matchThreshold {
-		outcome = string(provider.VerificationActionRequired)
-		if reason == "" {
-			reason = "selfie match below threshold"
-		}
-	}
+	outcome, reason := s.decideApproval(result.Status, result.Reason, result.IdentityFound, result.MatchScore)
 
 	state, err := s.record(ctx, userID, idType, identifier, result.ProviderReference, outcome, reason, result.MatchScore)
 	if err != nil {
@@ -218,7 +227,7 @@ func (s *Store) Start(ctx context.Context, verification provider.VerificationPro
 // record writes one attempt and its resulting state in a single transaction,
 // re-checking the state under a row lock so concurrent attempts cannot silently
 // exceed MaxAttempts.
-func (s *Store) record(ctx context.Context, userID, idType, identifier, reference, outcome, reason string, matchScore int) (*State, error) {
+func (s *Store) record(ctx context.Context, userID, idType, identifier, reference string, outcome provider.VerificationStatus, reason string, matchScore int) (*State, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("kyc: begin transaction: %w", err)
@@ -238,10 +247,10 @@ func (s *Store) record(ctx context.Context, userID, idType, identifier, referenc
 	if isAwaiting(status) {
 		return nil, fmt.Errorf("%w", ErrPendingState)
 	}
-	if outcome == string(provider.VerificationActionRequired) {
+	if outcome == provider.VerificationActionRequired {
 		attempts++
 		if attempts >= MaxAttempts {
-			outcome = string(provider.VerificationRejected)
+			outcome = provider.VerificationRejected
 			if reason == "" {
 				reason = "retry attempts exhausted"
 			}
@@ -264,7 +273,7 @@ func (s *Store) record(ctx context.Context, userID, idType, identifier, referenc
 		   reason = EXCLUDED.reason,
 		   match_score = EXCLUDED.match_score`,
 		verificationID, userID, idType, MaskIdentifier(identifier), HashIdentifier(identifier),
-		reference, outcome, reason, matchScore); err != nil {
+		reference, string(outcome), reason, matchScore); err != nil {
 		return nil, fmt.Errorf("kyc: record verification: %w", err)
 	}
 
@@ -277,11 +286,11 @@ func (s *Store) record(ctx context.Context, userID, idType, identifier, referenc
 		   attempts = EXCLUDED.attempts,
 		   provider_reference = EXCLUDED.provider_reference,
 		   updated_at = now()`,
-		userID, outcome, reason, attempts, reference); err != nil {
+		userID, string(outcome), reason, attempts, reference); err != nil {
 		return nil, fmt.Errorf("kyc: record state: %w", err)
 	}
 
-	if err := notifyVerificationResult(ctx, tx, userID, reference, verificationID, outcome); err != nil {
+	if err := notifyVerificationResult(ctx, tx, userID, reference, verificationID, string(outcome)); err != nil {
 		return nil, err
 	}
 
@@ -332,13 +341,21 @@ func (s *Store) loadState(ctx context.Context, userID string) (status string, at
 // ApplyWebhook resolves a result awaiting a decision. A duplicate delivery is
 // idempotent; an event for a superseded attempt or a decided user is refused so
 // a replayed callback can never move a terminal Verification Status.
-func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, status provider.VerificationStatus, reason string) (*State, error) {
-	if strings.TrimSpace(providerReference) == "" {
+//
+// The callback is held to the same approval rule as the synchronous answer: an
+// event that says "approved" without the evidence that rule needs resolves to
+// action_required rather than unlocking money movement (spec section 5). A
+// downgraded callback does not spend one of MaxAttempts itself; the User's next
+// attempt is what counts, and that is where the cap is enforced.
+func (s *Store) ApplyWebhook(ctx context.Context, event provider.VerificationEvent) (*State, error) {
+	providerReference := strings.TrimSpace(event.ProviderReference)
+	if providerReference == "" {
 		return nil, fmt.Errorf("%w: provider reference is required", ErrValidation)
 	}
-	if !isProviderResult(status) {
-		return nil, fmt.Errorf("%w: unknown provider status %q", ErrValidation, status)
+	if !isProviderResult(event.Status) {
+		return nil, fmt.Errorf("%w: unknown provider status %q", ErrValidation, event.Status)
 	}
+	outcome, reason := s.decideApproval(event.Status, event.Reason, event.IdentityFound, event.MatchScore)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -369,7 +386,7 @@ func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, stat
 	if isTerminal(currentStatus) {
 		// A repeat of the decision that was already applied is a harmless
 		// duplicate delivery; anything else would rewrite a final outcome.
-		if currentStatus != string(status) {
+		if currentStatus != string(outcome) {
 			return nil, fmt.Errorf("%w", ErrTerminalState)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -379,17 +396,17 @@ func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, stat
 	}
 
 	if _, err := tx.Exec(ctx,
-		`UPDATE kyc_verifications SET status = $2, reason = $3 WHERE provider_reference = $1`,
-		providerReference, string(status), reason); err != nil {
+		`UPDATE kyc_verifications SET status = $2, reason = $3, match_score = $4 WHERE provider_reference = $1`,
+		providerReference, string(outcome), reason, event.MatchScore); err != nil {
 		return nil, fmt.Errorf("kyc: update verification: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE kyc_states SET status = $1, failure_reason = $2, updated_at = now()
-		 WHERE user_id = $3`,
-		string(status), reason, userID); err != nil {
+		WHERE user_id = $3`,
+		string(outcome), reason, userID); err != nil {
 		return nil, fmt.Errorf("kyc: update state: %w", err)
 	}
-	if err := notifyVerificationResult(ctx, tx, userID, providerReference, providerReference, string(status)); err != nil {
+	if err := notifyVerificationResult(ctx, tx, userID, providerReference, providerReference, string(outcome)); err != nil {
 		return nil, err
 	}
 
@@ -397,9 +414,7 @@ func (s *Store) ApplyWebhook(ctx context.Context, providerReference string, stat
 		return nil, fmt.Errorf("kyc: commit webhook: %w", err)
 	}
 	return s.GetState(ctx, userID)
-}
-
-// GetState returns the user's current Verification Status.
+} // GetState returns the user's current Verification Status.
 func (s *Store) GetState(ctx context.Context, userID string) (*State, error) {
 	state := &State{UserID: userID, Status: string(provider.VerificationNotStarted)}
 	err := s.pool.QueryRow(ctx,

@@ -131,7 +131,7 @@ func (a *api) handleDojahWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Validation("The webhook body is invalid."))
 		return
 	}
-	state, err := a.kyc.ApplyWebhook(r.Context(), event.ProviderReference, event.Status, event.Reason)
+	state, err := a.kyc.ApplyWebhook(r.Context(), event)
 	if err != nil {
 		if errors.Is(err, kyc.ErrUnknownReference) {
 			WriteError(w, r, a.logger, NotFound("The provider reference is unknown."))

@@ -78,11 +78,20 @@ type VerificationResult struct {
 }
 
 // VerificationEvent is a normalized asynchronous verification callback.
+//
+// IdentityFound and MatchScore carry the evidence an approval rests on. The KYC
+// slice holds a callback to the same approval rule it holds the synchronous
+// answer to, so an adapter whose callback carries no evidence reports
+// IdentityFound false and MatchScore zero rather than guessing: an unevidenced
+// approval must not unlock money movement just because it arrived by callback
+// instead of by answer.
 type VerificationEvent struct {
 	EventID           string
 	ProviderReference string
 	Status            VerificationStatus
 	Reason            string
+	IdentityFound     bool
+	MatchScore        int
 }
 
 // VerificationProvider performs identity verification and parses its webhooks.

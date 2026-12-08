@@ -176,10 +176,16 @@ func (d *Dojah) ParseWebhook(_ context.Context, headers http.Header, body []byte
 			DojahSignatureHeader, provider.ErrInvalidWebhookSignature)
 	}
 
+	// A callback carries the evidence its verdict rests on. A delivery with
+	// neither field reports no identity found and a zero score, which is what
+	// makes an unevidenced approval resolve to action_required rather than
+	// unlock money movement.
 	var payload struct {
-		RequestID string `json:"requestid"`
-		Status    string `json:"status"`
-		Reason    string `json:"reason"`
+		RequestID     string   `json:"requestid"`
+		Status        string   `json:"status"`
+		Reason        string   `json:"reason"`
+		IdentityFound *bool    `json:"identity_found"`
+		MatchScore    *float64 `json:"match_score"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return provider.VerificationEvent{}, fmt.Errorf("providers: decode dojah webhook: %w", err)
@@ -191,11 +197,18 @@ func (d *Dojah) ParseWebhook(_ context.Context, headers http.Header, body []byte
 	if payload.RequestID == "" {
 		return provider.VerificationEvent{}, errors.New("providers: dojah webhook has no provider reference")
 	}
+	found := payload.IdentityFound != nil && *payload.IdentityFound
+	score := 0
+	if payload.MatchScore != nil {
+		score = normalizeScore(*payload.MatchScore)
+	}
 	return provider.VerificationEvent{
 		EventID:           payload.RequestID + ":" + payload.Status,
 		ProviderReference: payload.RequestID,
 		Status:            status,
 		Reason:            payload.Reason,
+		IdentityFound:     found,
+		MatchScore:        score,
 	}, nil
 }
 

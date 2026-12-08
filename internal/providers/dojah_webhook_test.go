@@ -2,6 +2,9 @@ package providers_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"os"
@@ -122,6 +125,60 @@ func TestDojahExplainsItsOwnSignatureSchemeWhenTheHeaderIsMissing(t *testing.T) 
 	if strings.Contains(message, "dojah-webhook-secret") {
 		t.Errorf("rejection leaks the webhook secret: %q", message)
 	}
+}
+
+// dojahSign keys a body the way the adapter checks one: HMAC-SHA256 over the
+// raw body, hex encoded. The test computes it itself rather than asking the
+// adapter for the digest, so the check is not the adapter against its own
+// arithmetic.
+func dojahSign(t *testing.T, secret string, body []byte) string {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	if _, err := mac.Write(body); err != nil {
+		t.Fatalf("sign body: %v", err)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// A callback carries the evidence its approval rests on, and the adapter has to
+// put it on the event: the KYC slice refuses an approval with no identity found
+// or a score below its threshold, and it can only do that if the evidence
+// arrives with the verdict.
+func TestDojahCarriesTheEvidenceAnApprovalRestsOn(t *testing.T) {
+	verification := newDojahForWebhooks(t, "dojah-webhook-secret")
+	sign := func(body []byte) http.Header {
+		headers := http.Header{}
+		headers.Set(providers.DojahSignatureHeader, dojahSign(t, "dojah-webhook-secret", body))
+		return headers
+	}
+
+	t.Run("an approval that reports its evidence", func(t *testing.T) {
+		body := []byte(`{"requestid":"dojah-req-8","status":"approved","identity_found":true,"match_score":0.97}`)
+		event, err := verification.ParseWebhook(t.Context(), sign(body), body)
+		if err != nil {
+			t.Fatalf("ParseWebhook() error = %v", err)
+		}
+		if !event.IdentityFound {
+			t.Error("IdentityFound = false, want the identity the callback reported finding")
+		}
+		if event.MatchScore != 97 {
+			t.Errorf("MatchScore = %d, want 97 from a reported 0.97", event.MatchScore)
+		}
+	})
+
+	t.Run("an approval that reports no evidence", func(t *testing.T) {
+		body := []byte(`{"requestid":"dojah-req-9","status":"approved"}`)
+		event, err := verification.ParseWebhook(t.Context(), sign(body), body)
+		if err != nil {
+			t.Fatalf("ParseWebhook() error = %v", err)
+		}
+		if event.IdentityFound {
+			t.Error("IdentityFound = true, want false when the callback reported nothing")
+		}
+		if event.MatchScore != 0 {
+			t.Errorf("MatchScore = %d, want 0 when the callback reported nothing", event.MatchScore)
+		}
+	})
 }
 
 func newDojahForWebhooks(t *testing.T, webhookSecret string) provider.VerificationProvider {

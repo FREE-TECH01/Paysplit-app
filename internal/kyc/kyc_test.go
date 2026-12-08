@@ -43,6 +43,17 @@ func newUser(t *testing.T) (*pgxpool.Pool, string) {
 	return pool, userID
 }
 
+// approvalEvent is an approval callback carrying the evidence the approval
+// rests on, which is what the KYC slice requires of one.
+func approvalEvent(reference string) provider.VerificationEvent {
+	return provider.VerificationEvent{
+		ProviderReference: reference,
+		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
+		MatchScore:        kyc.DefaultMatchThreshold,
+	}
+}
+
 func startInput(idType, identifier string) kyc.StartInput {
 	return kyc.StartInput{IdentifierType: idType, Identifier: identifier, SelfieBase64: "aGVsbG8="}
 }
@@ -189,7 +200,7 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 		t.Errorf("Start() while pending error = %v, want pending", err)
 	}
 
-	updated, err := store.ApplyWebhook(ctx, "dojah-pending-1", provider.VerificationApproved, "")
+	updated, err := store.ApplyWebhook(ctx, approvalEvent("dojah-pending-1"))
 	if err != nil {
 		t.Fatalf("ApplyWebhook() error = %v", err)
 	}
@@ -198,7 +209,7 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 	}
 
 	// Duplicate delivery is idempotent.
-	again, err := store.ApplyWebhook(ctx, "dojah-pending-1", provider.VerificationApproved, "")
+	again, err := store.ApplyWebhook(ctx, approvalEvent("dojah-pending-1"))
 	if err != nil {
 		t.Fatalf("duplicate ApplyWebhook() error = %v", err)
 	}
@@ -207,7 +218,11 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 	}
 
 	// A later event must not move a decided Verification Status.
-	if _, err := store.ApplyWebhook(ctx, "dojah-pending-1", provider.VerificationRejected, "late"); !kyc.IsTerminal(err) {
+	if _, err := store.ApplyWebhook(ctx, provider.VerificationEvent{
+		ProviderReference: "dojah-pending-1",
+		Status:            provider.VerificationRejected,
+		Reason:            "late",
+	}); !kyc.IsTerminal(err) {
 		t.Errorf("webhook after approval error = %v, want terminal", err)
 	}
 }
@@ -230,14 +245,14 @@ func TestVerificationResultWritesTheMatrixNotice(t *testing.T) {
 		t.Fatalf("notifications before a decision = %d, want 0", got)
 	}
 
-	if _, err := store.ApplyWebhook(ctx, "dojah-result", provider.VerificationApproved, ""); err != nil {
+	if _, err := store.ApplyWebhook(ctx, approvalEvent("dojah-result")); err != nil {
 		t.Fatalf("ApplyWebhook() error = %v", err)
 	}
 	if got := notificationCount(t, store, userID, "verification_result"); got != 2 {
 		t.Errorf("notifications after approval = %d, want 2 (email + in-app)", got)
 	}
 
-	if _, err := store.ApplyWebhook(ctx, "dojah-result", provider.VerificationApproved, ""); err != nil {
+	if _, err := store.ApplyWebhook(ctx, approvalEvent("dojah-result")); err != nil {
 		t.Fatalf("duplicate ApplyWebhook() error = %v", err)
 	}
 	if got := notificationCount(t, store, userID, "verification_result"); got != 2 {
@@ -267,7 +282,10 @@ func TestWebhookRejectsUnknownStatus(t *testing.T) {
 		t.Fatalf("Start() error = %v", err)
 	}
 	for _, status := range []provider.VerificationStatus{"pending", "verified", ""} {
-		if _, err := store.ApplyWebhook(ctx, "dojah-pending-9", status, ""); !kyc.IsValidation(err) {
+		if _, err := store.ApplyWebhook(ctx, provider.VerificationEvent{
+			ProviderReference: "dojah-pending-9",
+			Status:            status,
+		}); !kyc.IsValidation(err) {
 			t.Errorf("status %q error = %v, want validation", status, err)
 		}
 	}
@@ -291,7 +309,11 @@ func TestWebhookRejectsSupersededReference(t *testing.T) {
 	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
-	if _, err := store.ApplyWebhook(ctx, "dojah-old", provider.VerificationRejected, "no match"); err != nil {
+	if _, err := store.ApplyWebhook(ctx, provider.VerificationEvent{
+		ProviderReference: "dojah-old",
+		Status:            provider.VerificationRejected,
+		Reason:            "no match",
+	}); err != nil {
 		t.Fatalf("ApplyWebhook() error = %v", err)
 	}
 
@@ -303,7 +325,7 @@ func TestWebhookRejectsSupersededReference(t *testing.T) {
 	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); !kyc.IsTerminal(err) {
 		t.Fatalf("Start() after rejection error = %v, want terminal", err)
 	}
-	if _, err := store.ApplyWebhook(ctx, "dojah-old", provider.VerificationApproved, ""); err == nil {
+	if _, err := store.ApplyWebhook(ctx, approvalEvent("dojah-old")); err == nil {
 		t.Error("replayed webhook = nil error, want refusal")
 	}
 }
