@@ -42,6 +42,8 @@ var (
 	// is already satisfied for it. The endpoint maps it to
 	// 409 no_available_funds (spec §8, story 66).
 	ErrNoAvailableFunds = errors.New("splitexecutions: no available funds")
+	// ErrExecutionNotFound reports a Split Execution the User does not own.
+	ErrExecutionNotFound = errors.New("splitexecutions: split execution not found")
 )
 
 // Execution and Allocation status values (spec §8 and §2). The Split Engine
@@ -362,11 +364,18 @@ type Allocation struct {
 	Status               string
 	SkipReason           string
 	TransferID           string
+	// DestinationName and DestinationAccountMasked are the Beneficiary
+	// detail the Allocation keeps for its own history (issue 26). They are
+	// read from the Destination row whatever its status: a Beneficiary is
+	// soft-deleted and never removed, so a run's recipient stays readable
+	// after it is deleted (spec §7). Both stay empty for a Wallet Destination.
+	DestinationName          string
+	DestinationAccountMasked string
 }
 
-func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execution, error) {
+func (s *Store) load(ctx context.Context, q queryer, executionID string) (*Execution, error) {
 	execution := &Execution{}
-	err := tx.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT id, salary_payment_id, user_id, trigger_kind, base_amount_minor, currency, status, failure_reason, created_at
 		 FROM split_executions WHERE id = $1`,
 		executionID).Scan(&execution.ID, &execution.SalaryPaymentID, &execution.UserID,
@@ -375,15 +384,19 @@ func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execu
 	if err != nil {
 		return nil, fmt.Errorf("splitexecutions: load execution: %w", err)
 	}
-	rows, err := tx.Query(ctx,
+	rows, err := q.Query(ctx,
 		`SELECT a.id, a.split_execution_id, a.split_rule_id, a.ordinal, a.rule_name,
 		        a.destination_type, a.destination_id, a.method,
 		        a.fixed_minor, a.basis_points, a.priority,
 		        a.requested_amount_minor, a.allocated_amount_minor, a.status, a.skip_reason,
-		        t.id
-		 FROM split_allocations a
-		 LEFT JOIN transfers t ON t.allocation_id = a.id
-		 WHERE a.split_execution_id = $1
+	        t.id, COALESCE(b.name, ''), COALESCE(b.account_number_masked, '')
+	FROM split_allocations a
+	LEFT JOIN transfers t ON t.allocation_id = a.id
+	-- No status filter on the Destination: a soft-deleted Beneficiary is
+	-- still the recipient this Allocation was made to (issue 26).
+	LEFT JOIN beneficiaries b ON b.id = a.destination_id
+		AND a.destination_type = 'beneficiary'
+	WHERE a.split_execution_id = $1
 		 ORDER BY a.ordinal ASC`,
 		executionID)
 	if err != nil {
@@ -399,7 +412,7 @@ func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execu
 			&alloc.Ordinal, &alloc.RuleName, &alloc.DestinationType, &alloc.DestinationID, &alloc.Method,
 			&fixed, &basis, &alloc.Priority,
 			&alloc.RequestedAmountMinor, &alloc.AllocatedAmountMinor, &alloc.Status, &alloc.SkipReason,
-			&transferID); err != nil {
+			&transferID, &alloc.DestinationName, &alloc.DestinationAccountMasked); err != nil {
 			return nil, fmt.Errorf("splitexecutions: load allocations: %w", err)
 		}
 		alloc.FixedMinor = fixed
@@ -413,6 +426,31 @@ func (s *Store) load(ctx context.Context, tx pgx.Tx, executionID string) (*Execu
 		return nil, fmt.Errorf("splitexecutions: load allocations: %w", err)
 	}
 	return execution, nil
+}
+
+// queryer is the read surface load needs, so a Split Execution can be read both
+// inside the run that produced it and afterwards over the pool.
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Execution reads one stored Split Execution with its Allocations for the User
+// who owns it. The Allocations come back carrying the snapshots they were
+// recorded with, so the history of a run stays readable after the Split Rule
+// and the Beneficiary behind it are deleted (issue 26, spec §7).
+func (s *Store) Execution(ctx context.Context, userID, executionID string) (*Execution, error) {
+	var one int
+	err := s.pool.QueryRow(ctx,
+		`SELECT 1 FROM split_executions WHERE id = $1 AND user_id = $2`,
+		executionID, userID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrExecutionNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("splitexecutions: load execution: %w", err)
+	}
+	return s.load(ctx, s.pool, executionID)
 }
 
 // allocateRule evaluates one Split Rule against the payment's remaining
@@ -451,13 +489,24 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 	}
 	alloc.ID = allocID
 
-	// Skip rules (spec §8): zero requested amount, or a fixed amount that
-	// cannot be fully funded from the remaining amount.
+	// Skip rules (spec §8): zero requested amount, a fixed amount that cannot
+	// be fully funded from the remaining amount, or a Wallet the engine may not
+	// pay into (issue 26).
+	destinationOK := true
+	if r.DestinationType == splitrules.DestinationWallet {
+		available, err := walletActive(ctx, tx, userID, r.DestinationID)
+		if err != nil {
+			return nil, err
+		}
+		destinationOK = available
+	}
 	switch {
 	case requested == 0:
 		alloc.Status, alloc.SkipReason = AllocationSkipped, splitstate.SkipZeroAmount
 	case requested > remaining:
 		alloc.Status, alloc.SkipReason = AllocationSkipped, splitstate.SkipInsufficientFunds
+	case !destinationOK:
+		alloc.Status, alloc.SkipReason = AllocationSkipped, splitstate.SkipDestinationUnavailable
 	}
 	if alloc.Status == AllocationSkipped {
 		return alloc, insertAllocation(ctx, tx, userID, alloc)
@@ -528,6 +577,25 @@ func allocateRule(ctx context.Context, tx pgx.Tx, executionID, paymentID, userID
 		return nil, fmt.Errorf("splitexecutions: decrement remaining: %w", err)
 	}
 	return alloc, nil
+}
+
+// walletActive reports whether the Wallet is still an active Wallet the User
+// owns. The Split Engine builds its Ledger account from the Wallet ID, so it
+// re-checks liveness inside the execution transaction instead of relying only
+// on the delete guard over HTTP (issue 26, spec §7: a soft-deleted Wallet is
+// not a Destination).
+func walletActive(ctx context.Context, tx pgx.Tx, userID, walletID string) (bool, error) {
+	var one int
+	err := tx.QueryRow(ctx,
+		`SELECT 1 FROM wallets WHERE id = $1 AND user_id = $2 AND status = 'active'`,
+		walletID, userID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("splitexecutions: check wallet: %w", err)
+	}
+	return true, nil
 }
 
 func insertAllocation(ctx context.Context, tx pgx.Tx, userID string, alloc *Allocation) error {
