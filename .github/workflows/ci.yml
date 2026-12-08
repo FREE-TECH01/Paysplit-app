@@ -45,3 +45,38 @@ jobs:
 
       - name: Test
         run: go test -race -count=1 ./...
+
+  # The sandbox smoke suite is opt-in and self-skipping, so it runs on every
+  # push and pull request. With no secrets configured each test reports why it
+  # skipped and the job stays green; with the secrets configured the same
+  # command exercises the real Dojah and Paystack sandboxes. There is no
+  # workflow-level conditional on purpose: the gate the suite applies to itself
+  # is the thing worth exercising, and an `if` here would hide a regression in
+  # it. The suite needs no database.
+  smoke:
+    name: Sandbox smoke suite
+    runs-on: ubuntu-latest
+
+    env:
+      # The opt-in switch. Whether the credentials below are configured decides
+      # whether the suite runs or skips.
+      SANDBOX_SMOKE: "1"
+      DOJAH_APP_ID: ${{ secrets.DOJAH_APP_ID }}
+      DOJAH_APP_KEY: ${{ secrets.DOJAH_APP_KEY }}
+      PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
+      PAYMENT_WEBHOOK_SECRET: ${{ secrets.PAYMENT_WEBHOOK_SECRET }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # -v so a run that skipped says so in the log rather than looking like a
+      # pass that never ran.
+      - name: Run the sandbox smoke suite
+        run: go test -count=1 -v -timeout 15m ./internal/sandbox

@@ -233,6 +233,47 @@ TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/paysplit_test?ssl
 
 Without a database URL those tests skip; CI always provides PostgreSQL.
 
+### Sandbox smoke suite
+
+`internal/sandbox` is the opt-in suite that exercises the **real** Dojah and
+Paystack sandboxes: identity verification, Salary Account provisioning, the bank
+list, account resolution, a happy-path Transfer, and a recorded payment callback
+shape. Every other provider test runs against a fake adapter or a recorded
+fixture; this is the only suite that would confirm the wire shapes against a
+live provider.
+
+It is gated on the environment and **skips cleanly when it is absent**, so
+`go test ./...` stays green with no secrets configured. It runs only when both:
+
+1. `SANDBOX_SMOKE=1` (or `true`) — the explicit opt-in. Without it the suite
+   never reaches a provider, even if credentials are exported in your shell.
+2. the credentials the provider under test needs — `DOJAH_APP_ID` and
+   `DOJAH_APP_KEY` for Dojah, `PAYSTACK_SECRET_KEY` for Paystack.
+
+```sh
+SANDBOX_SMOKE=1 \
+DOJAH_APP_ID=... DOJAH_APP_KEY=... \
+PAYSTACK_SECRET_KEY=sk_test_... \
+PAYMENT_WEBHOOK_SECRET=... \
+SANDBOX_BVN=... SANDBOX_SELFIE_BASE64=... \
+go test -v ./internal/sandbox
+```
+
+A run with credentials alone still attempts a real Transfer: it pays the Salary
+Account it provisions in the sandbox. Name a specific beneficiary instead with
+`SANDBOX_TRANSFER_ACCOUNT_NUMBER`, `SANDBOX_TRANSFER_BANK_CODE`, and
+`SANDBOX_TRANSFER_ACCOUNT_NAME`. `DOJAH_BASE_URL`, `PAYSTACK_BASE_URL`, and
+`PAYMENT_WEBHOOK_SECRET` are read as elsewhere in the configuration.
+
+The suite refuses a `sk_live_` secret key rather than skipping on it: it
+initiates real transfers, so a live key is a misconfiguration, not an absence.
+Nothing sensitive is committed — every value comes from the environment.
+
+CI runs the same command on every push and pull request with `SANDBOX_SMOKE=1`
+set. Where the sandbox secrets are not configured the tests report why they
+skipped and the job stays green; where they are configured, the same command
+exercises the sandboxes.
+
 ## Migrations
 
 SQL files live in `migrations/` and are embedded in the binary by
