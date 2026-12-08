@@ -76,7 +76,7 @@ func TestWalletCRUDFlow(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	status, body := s.post(t, "/wallets", `{"name":"Rent","category":"housing","target":"December rent"}`, access)
+	status, body := s.post(t, "/api/v1/wallets", `{"name":"Rent","category":"housing","target":"December rent"}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201; body = %s", status, body)
 	}
@@ -85,7 +85,7 @@ func TestWalletCRUDFlow(t *testing.T) {
 		t.Fatalf("create body = %s, want a wallet id", body)
 	}
 
-	status, body = s.get(t, "/wallets/"+id, access)
+	status, body = s.get(t, "/api/v1/wallets/"+id, access)
 	if status != http.StatusOK {
 		t.Fatalf("inspect status = %d, want 200; body = %s", status, body)
 	}
@@ -93,17 +93,17 @@ func TestWalletCRUDFlow(t *testing.T) {
 		t.Errorf("inspect body = %s, want name Rent", body)
 	}
 
-	status, body = s.get(t, "/wallets", access)
+	status, body = s.get(t, "/api/v1/wallets", access)
 	if status != http.StatusOK || !strings.Contains(string(body), id) {
 		t.Errorf("list status = %d, body = %s; want 200 containing %s", status, body, id)
 	}
 
-	status, body = s.patch(t, "/wallets/"+id, `{"name":"Rent 2027","target":"Next year"}`, access)
+	status, body = s.patch(t, "/api/v1/wallets/"+id, `{"name":"Rent 2027","target":"Next year"}`, access)
 	if status != http.StatusOK || !strings.Contains(string(body), `"name":"Rent 2027"`) {
 		t.Errorf("update status = %d, body = %s; want 200 with new name", status, body)
 	}
 
-	req, _ := http.NewRequest(http.MethodDelete, s.url+"/wallets/"+id, nil)
+	req, _ := http.NewRequest(http.MethodDelete, s.url+"/api/v1/wallets/"+id, nil)
 	req.Header.Set("Authorization", "Bearer "+access)
 	response, err := s.http.Do(req)
 	if err != nil {
@@ -121,13 +121,13 @@ func TestWalletCreateValidation(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	if status, _ := s.post(t, "/wallets", `{"category":"housing"}`, access); status != http.StatusUnprocessableEntity {
+	if status, _ := s.post(t, "/api/v1/wallets", `{"category":"housing"}`, access); status != http.StatusUnprocessableEntity {
 		t.Errorf("create without name status = %d, want 422", status)
 	}
-	if status, _ := s.post(t, "/wallets", `{"name":"Rent"}`, access); status != http.StatusCreated {
+	if status, _ := s.post(t, "/api/v1/wallets", `{"name":"Rent"}`, access); status != http.StatusCreated {
 		t.Errorf("create status = %d, want 201", status)
 	}
-	status, body := s.post(t, "/wallets", `{"name":"Rent"}`, access)
+	status, body := s.post(t, "/api/v1/wallets", `{"name":"Rent"}`, access)
 	if status != http.StatusConflict {
 		t.Errorf("duplicate name status = %d, want 409; body = %s", status, body)
 	}
@@ -170,7 +170,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	status, body := s.post(t, "/wallets", `{"name":"Rent"}`, access)
+	status, body := s.post(t, "/api/v1/wallets", `{"name":"Rent"}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201; body = %s", status, body)
 	}
@@ -178,7 +178,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	fundViaLedger(t, s, "ada@example.com", id, 50_00)
 
 	const body1 = `{"amount_minor":2000}`
-	first, respBody, _ := doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", body1, access, "key-1")
+	first, respBody, _ := doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", body1, access, "key-1")
 	if first != http.StatusCreated {
 		t.Fatalf("return status = %d, want 201; body = %s", first, respBody)
 	}
@@ -187,7 +187,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	}
 
 	// Same key, same body: replay with the marker and no second movement.
-	replay, replayBody, headers := doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", body1, access, "key-1")
+	replay, replayBody, headers := doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", body1, access, "key-1")
 	if replay != http.StatusCreated {
 		t.Fatalf("replay status = %d, want 201; body = %s", replay, replayBody)
 	}
@@ -199,18 +199,18 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	}
 
 	// Same key, different body: conflict, no movement.
-	conflict, conflictBody, _ := doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", `{"amount_minor":3000}`, access, "key-1")
+	conflict, conflictBody, _ := doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", `{"amount_minor":3000}`, access, "key-1")
 	if conflict != http.StatusConflict || !strings.Contains(string(conflictBody), "idempotency_conflict") {
 		t.Errorf("conflict status = %d, body = %s; want 409 idempotency_conflict", conflict, conflictBody)
 	}
 
 	// Missing key: validation_error.
-	if status, _ := s.post(t, "/wallets/"+id+"/return", body1, access); status != http.StatusUnprocessableEntity {
+	if status, _ := s.post(t, "/api/v1/wallets/"+id+"/return", body1, access); status != http.StatusUnprocessableEntity {
 		t.Errorf("missing key status = %d, want 422", status)
 	}
 
 	// Over-withdrawal: insufficient_funds, nothing moves.
-	overStatus, overBody, _ := doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", `{"amount_minor":99999}`, access, "key-2")
+	overStatus, overBody, _ := doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", `{"amount_minor":99999}`, access, "key-2")
 	if overStatus != http.StatusUnprocessableEntity {
 		t.Errorf("over-return status = %d, want 422; body = %s", overStatus, overBody)
 	}
@@ -219,7 +219,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	}
 
 	// History shows exactly the allocation credit and the one return debit.
-	status, histBody := s.get(t, "/wallets/"+id+"/transactions", access)
+	status, histBody := s.get(t, "/api/v1/wallets/"+id+"/transactions", access)
 	if status != http.StatusOK {
 		t.Fatalf("transactions status = %d, want 200; body = %s", status, histBody)
 	}
@@ -234,7 +234,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	}
 
 	// The cursor paginates: a limit of one returns one posting and a cursor.
-	status, page := s.get(t, "/wallets/"+id+"/transactions?limit=1", access)
+	status, page := s.get(t, "/api/v1/wallets/"+id+"/transactions?limit=1", access)
 	if status != http.StatusOK {
 		t.Fatalf("page status = %d, want 200; body = %s", status, page)
 	}
@@ -245,7 +245,7 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 		t.Errorf("page body = %s, want a next cursor", page)
 	}
 	cursor := postingCursor(t, page)
-	status, page2 := s.get(t, "/wallets/"+id+"/transactions?limit=1&cursor="+cursor, access)
+	status, page2 := s.get(t, "/api/v1/wallets/"+id+"/transactions?limit=1&cursor="+cursor, access)
 	if status != http.StatusOK {
 		t.Fatalf("page 2 status = %d, want 200; body = %s", status, page2)
 	}
@@ -257,15 +257,15 @@ func TestWalletReturnEndToEnd(t *testing.T) {
 	}
 
 	// A malformed cursor is a validation error, not a 500.
-	if status, _ := s.get(t, "/wallets/"+id+"/transactions?cursor=not-a-cursor", access); status != http.StatusUnprocessableEntity {
+	if status, _ := s.get(t, "/api/v1/wallets/"+id+"/transactions?cursor=not-a-cursor", access); status != http.StatusUnprocessableEntity {
 		t.Errorf("bad cursor status = %d, want 422", status)
 	}
 
 	// Return the rest, then the Wallet deletes.
-	if status, _, _ := doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", `{"amount_minor":3000}`, access, "key-3"); status != http.StatusCreated {
+	if status, _, _ := doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", `{"amount_minor":3000}`, access, "key-3"); status != http.StatusCreated {
 		t.Fatalf("full return status = %d, want 201", status)
 	}
-	req, _ := http.NewRequest(http.MethodDelete, s.url+"/wallets/"+id, nil)
+	req, _ := http.NewRequest(http.MethodDelete, s.url+"/api/v1/wallets/"+id, nil)
 	req.Header.Set("Authorization", "Bearer "+access)
 	response, err := s.http.Do(req)
 	if err != nil {
@@ -283,13 +283,13 @@ func TestUnverifiedUserCanConfigureWallets(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
 
-	status, body := s.post(t, "/wallets", `{"name":"Rent"}`, access)
+	status, body := s.post(t, "/api/v1/wallets", `{"name":"Rent"}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("unverified create status = %d, want 201; body = %s", status, body)
 	}
 	id := walletID(t, body)
 
-	status, body, _ = doKeyed(t, s, http.MethodPost, "/wallets/"+id+"/return", `{"amount_minor":100}`, access, "key-1")
+	status, body, _ = doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+id+"/return", `{"amount_minor":100}`, access, "key-1")
 	if status != http.StatusForbidden {
 		t.Errorf("unverified return status = %d, want 403; body = %s", status, body)
 	}

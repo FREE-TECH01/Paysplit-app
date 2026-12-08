@@ -95,9 +95,9 @@ func TestSalaryAccountRequiresKYC(t *testing.T) {
 	access := s.registeredUser(t, "ada@example.com")
 
 	for _, probe := range []struct{ method, path string }{
-		{http.MethodGet, "/salary-account"},
-		{http.MethodPost, "/salary-account/provision"},
-		{http.MethodGet, "/salary-account/balance"},
+		{http.MethodGet, "/api/v1/salary-account"},
+		{http.MethodPost, "/api/v1/salary-account/provision"},
+		{http.MethodGet, "/api/v1/salary-account/balance"},
 	} {
 		var status int
 		var body []byte
@@ -121,7 +121,7 @@ func TestSalaryAccountRequiresKYC(t *testing.T) {
 
 func TestSalaryAccountRequiresAuthentication(t *testing.T) {
 	s := newSalaryServer(t)
-	status, _ := s.get(t, "/salary-account", "")
+	status, _ := s.get(t, "/api/v1/salary-account", "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", status)
 	}
@@ -131,7 +131,7 @@ func TestVerifiedUserProvisionsSalaryAccount(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	status, body := s.post(t, "/salary-account/provision", "{}", access)
+	status, body := s.post(t, "/api/v1/salary-account/provision", "{}", access)
 	if status != http.StatusOK {
 		t.Fatalf("provision status = %d, want 200; body = %s", status, body)
 	}
@@ -157,12 +157,12 @@ func TestVerifiedUserProvisionsSalaryAccount(t *testing.T) {
 		t.Errorf("expected salary day = %v, want null before it is set", payload.SalaryAccount.ExpectedDay)
 	}
 
-	status, body = s.get(t, "/salary-account", access)
+	status, body = s.get(t, "/api/v1/salary-account", access)
 	if status != http.StatusOK {
 		t.Fatalf("get status = %d, want 200; body = %s", status, body)
 	}
 
-	status, body = s.get(t, "/salary-account/balance", access)
+	status, body = s.get(t, "/api/v1/salary-account/balance", access)
 	if status != http.StatusOK {
 		t.Fatalf("balance status = %d, want 200; body = %s", status, body)
 	}
@@ -171,7 +171,7 @@ func TestVerifiedUserProvisionsSalaryAccount(t *testing.T) {
 	}
 
 	// A second provision is rejected because the account is active.
-	status, body = s.post(t, "/salary-account/provision", "{}", access)
+	status, body = s.post(t, "/api/v1/salary-account/provision", "{}", access)
 	if status != http.StatusConflict {
 		t.Errorf("repeat provision status = %d, want 409; body = %s", status, body)
 	}
@@ -181,16 +181,16 @@ func TestSalaryAccountExpectedDateEndpoint(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	if status, body := s.post(t, "/salary-account/provision", "{}", access); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/salary-account/provision", "{}", access); status != http.StatusOK {
 		t.Fatalf("provision status = %d; body = %s", status, body)
 	}
 
-	status, body := s.patch(t, "/salary-account/expected-date", `{"day":40}`, access)
+	status, body := s.patch(t, "/api/v1/salary-account/expected-date", `{"day":40}`, access)
 	if status != http.StatusUnprocessableEntity {
 		t.Errorf("day 40 status = %d, want 422; body = %s", status, body)
 	}
 
-	status, body = s.patch(t, "/salary-account/expected-date", `{"day":3}`, access)
+	status, body = s.patch(t, "/api/v1/salary-account/expected-date", `{"day":3}`, access)
 	if status != http.StatusOK {
 		t.Fatalf("day 3 status = %d, want 200; body = %s", status, body)
 	}
@@ -198,7 +198,7 @@ func TestSalaryAccountExpectedDateEndpoint(t *testing.T) {
 		t.Errorf("body = %s, want expected_salary_day 3", body)
 	}
 
-	status, body = s.get(t, "/salary-account", access)
+	status, body = s.get(t, "/api/v1/salary-account", access)
 	if status != http.StatusOK {
 		t.Fatalf("get status = %d, want 200; body = %s", status, body)
 	}
@@ -212,11 +212,11 @@ func TestSalaryAccountProvisionRetriesFailedAccount(t *testing.T) {
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 	s.payment.SetProvisionError(provider.ErrProviderUnavailable)
 
-	if status, body := s.post(t, "/salary-account/provision", "{}", access); status != http.StatusServiceUnavailable {
+	if status, body := s.post(t, "/api/v1/salary-account/provision", "{}", access); status != http.StatusServiceUnavailable {
 		t.Fatalf("failed provision status = %d, want 503; body = %s", status, body)
 	}
 
-	status, body := s.get(t, "/salary-account", access)
+	status, body := s.get(t, "/api/v1/salary-account", access)
 	if status != http.StatusOK {
 		t.Fatalf("get status = %d, want 200; body = %s", status, body)
 	}
@@ -225,7 +225,7 @@ func TestSalaryAccountProvisionRetriesFailedAccount(t *testing.T) {
 	}
 
 	s.payment.SetProvisionError(nil)
-	status, body = s.post(t, "/salary-account/provision", "{}", access)
+	status, body = s.post(t, "/api/v1/salary-account/provision", "{}", access)
 	if status != http.StatusOK {
 		t.Fatalf("retry status = %d, want 200; body = %s", status, body)
 	}
@@ -239,13 +239,13 @@ func TestVerifiedUserIsProvisionedWithoutAsking(t *testing.T) {
 
 	// Registration and email verification alone must not provision.
 	access := s.registeredUser(t, "ada@example.com")
-	if status, _ := s.get(t, "/salary-account", access); status != http.StatusForbidden {
+	if status, _ := s.get(t, "/api/v1/salary-account", access); status != http.StatusForbidden {
 		t.Errorf("unverified GET status = %d, want 403", status)
 	}
 
 	// Approving KYC provisions the Salary Account without a POST.
 	access = s.verifiedKYCAccess(t, "grace@example.com")
-	status, body := s.get(t, "/salary-account", access)
+	status, body := s.get(t, "/api/v1/salary-account", access)
 	if status != http.StatusOK {
 		t.Fatalf("get status = %d, want 200; body = %s", status, body)
 	}
@@ -273,7 +273,7 @@ func mustAccountNumber(t *testing.T, s *salaryServer, email string) string {
 func TestSalaryAccountGateCoversExpectedDate(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
-	status, body := s.patch(t, "/salary-account/expected-date", `{"day":5}`, access)
+	status, body := s.patch(t, "/api/v1/salary-account/expected-date", `{"day":5}`, access)
 	if status != http.StatusForbidden {
 		t.Errorf("status = %d, want 403; body = %s", status, body)
 	}
@@ -289,7 +289,7 @@ func TestKYCApprovalProvisionsSalaryAccount(t *testing.T) {
 	access, _ := loginHelper(t, s.authServer, "ada@example.com")
 
 	// The fake provider approves on the first attempt, which unlocks the account.
-	status, body := s.post(t, "/kyc/start",
+	status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access)
 	if status != http.StatusOK {
 		t.Fatalf("kyc status = %d, want 200; body = %s", status, body)
@@ -335,7 +335,7 @@ func (s *salaryServer) postWebhook(t *testing.T, path, body, signature string) (
 func TestPaystackWebhookCreditsSalaryAndRejectsBadSignature(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
-	if status, body := s.post(t, "/kyc/start",
+	if status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
 		t.Fatalf("kyc status = %d; body = %s", status, body)
 	}
@@ -344,12 +344,12 @@ func TestPaystackWebhookCreditsSalaryAndRejectsBadSignature(t *testing.T) {
 		`{"EventID":"evt-1","Type":"charge.success","Reference":"ps-chk-1","AmountMinor":25000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
 		accountNumber(t, s, "ada@example.com"))
 
-	status, resp := s.postWebhook(t, "/webhooks/paystack", body, "")
+	status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", body, "")
 	if status != http.StatusUnauthorized {
 		t.Errorf("unsigned status = %d, want 401; body = %s", status, resp)
 	}
 
-	status, resp = s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	status, resp = s.postWebhook(t, "/api/v1/webhooks/paystack", body, paymentWebhookSecret)
 	if status/100 != 2 {
 		t.Fatalf("signed status = %d, want 2xx; body = %s", status, resp)
 	}
@@ -364,7 +364,7 @@ func TestPaystackWebhookCreditsSalaryAndRejectsBadSignature(t *testing.T) {
 	}
 
 	// A replayed delivery is acknowledged without crediting twice.
-	status, resp = s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	status, resp = s.postWebhook(t, "/api/v1/webhooks/paystack", body, paymentWebhookSecret)
 	if status/100 != 2 {
 		t.Errorf("replay status = %d, want 2xx; body = %s", status, resp)
 	}
@@ -381,7 +381,7 @@ func TestPaystackWebhookCreditsSalaryAndRejectsBadSignature(t *testing.T) {
 func TestPaystackWebhookIgnoresOtherEventTypes(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
-	if status, body := s.post(t, "/kyc/start",
+	if status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
 		t.Fatalf("kyc status = %d; body = %s", status, body)
 	}
@@ -391,7 +391,7 @@ func TestPaystackWebhookIgnoresOtherEventTypes(t *testing.T) {
 	body := fmt.Sprintf(
 		`{"EventID":"evt-2","Type":"transfer.success","Reference":"ps-tr-1","AmountMinor":50000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
 		accountNumber(t, s, "ada@example.com"))
-	status, resp := s.postWebhook(t, "/webhooks/paystack", body, paymentWebhookSecret)
+	status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", body, paymentWebhookSecret)
 	if status/100 != 2 {
 		t.Fatalf("status = %d, want 2xx; body = %s", status, resp)
 	}
@@ -443,13 +443,13 @@ func salaryAccountKey(t *testing.T, s *salaryServer, email string) string {
 func TestSalaryAccountBalanceComesFromTheLedger(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.registeredUser(t, "ada@example.com")
-	if status, body := s.post(t, "/kyc/start",
+	if status, body := s.post(t, "/api/v1/kyc/start",
 		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access); status != http.StatusOK {
 		t.Fatalf("kyc status = %d; body = %s", status, body)
 	}
 
 	// A brand-new account reports a zero balance.
-	status, body := s.get(t, "/salary-account/balance", access)
+	status, body := s.get(t, "/api/v1/salary-account/balance", access)
 	if status != http.StatusOK {
 		t.Fatalf("balance status = %d, want 200; body = %s", status, body)
 	}
@@ -462,11 +462,11 @@ func TestSalaryAccountBalanceComesFromTheLedger(t *testing.T) {
 	event := fmt.Sprintf(
 		`{"EventID":"evt-balance","Type":"charge.success","Reference":"ps-chk-balance","AmountMinor":50000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-05-02T09:00:00Z"}`,
 		accountNumber(t, s, "ada@example.com"))
-	if status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("webhook status = %d; body = %s", status, resp)
 	}
 
-	status, body = s.get(t, "/salary-account/balance", access)
+	status, body = s.get(t, "/api/v1/salary-account/balance", access)
 	if status != http.StatusOK {
 		t.Fatalf("balance status = %d, want 200; body = %s", status, body)
 	}

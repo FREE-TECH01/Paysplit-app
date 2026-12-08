@@ -38,7 +38,7 @@ func TestRequireVerifiedGatesRestrictedActions(t *testing.T) {
 	}))
 
 	invoke := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/salary-account", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/salary-account", nil)
 		request = request.WithContext(context.WithValue(request.Context(), authContextKey{},
 			authContext{user: &auth.User{ID: userID}, session: &auth.Session{UserID: userID}}))
 		recorder := httptest.NewRecorder()

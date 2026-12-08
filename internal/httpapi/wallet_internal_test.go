@@ -50,7 +50,7 @@ func TestWalletDeleteBlockedByDestination(t *testing.T) {
 	// Mount the guarded handler directly: authenticate is exercised by the
 	// public wallet tests; this test isolates the destination guard.
 	router := chi.NewRouter()
-	router.Delete("/wallets/{id}", api.handleWalletDelete)
+	router.Delete("/api/v1/wallets/{id}", api.handleWalletDelete)
 
 	wallet, err := api.wallets.Create(t.Context(), "u_ada", wallets.Input{Name: "Rent"})
 	if err != nil {
@@ -58,7 +58,7 @@ func TestWalletDeleteBlockedByDestination(t *testing.T) {
 	}
 
 	del := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodDelete, "/wallets/"+wallet.ID, nil)
+		request := httptest.NewRequest(http.MethodDelete, "/api/v1/wallets/"+wallet.ID, nil)
 		request = request.WithContext(context.WithValue(request.Context(), authContextKey{}, authContext{
 			user:    &auth.User{ID: "u_ada"},
 			session: &auth.Session{UserID: "u_ada"},

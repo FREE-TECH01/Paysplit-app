@@ -23,7 +23,7 @@ func TestTransferIsReadByItsOwnerOnly(t *testing.T) {
 	beneficiaryID := createBeneficiary(t, s, access)
 	transferID := seedTransfer(t, s, userIDForEmail(t, s, "ada@example.com"), beneficiaryID, "tr_owner", 250000, transfers.StatusFailed)
 
-	status, body := s.get(t, "/transfers/"+transferID, access)
+	status, body := s.get(t, "/api/v1/transfers/"+transferID, access)
 	if status != http.StatusOK {
 		t.Fatalf("get transfer status = %d; body = %s", status, body)
 	}
@@ -31,7 +31,7 @@ func TestTransferIsReadByItsOwnerOnly(t *testing.T) {
 		t.Errorf("transfer status = %q, want %q", got, transfers.StatusFailed)
 	}
 
-	if status, body = s.get(t, "/transfers/"+transferID, other); status != http.StatusNotFound {
+	if status, body = s.get(t, "/api/v1/transfers/"+transferID, other); status != http.StatusNotFound {
 		t.Errorf("another user's transfer status = %d; body = %s", status, body)
 	}
 }
@@ -45,7 +45,7 @@ func TestManualRetryEndpoint(t *testing.T) {
 	beneficiaryID := createBeneficiary(t, s, access)
 	transferID := seedTransfer(t, s, userIDForEmail(t, s, "ada@example.com"), beneficiaryID, "tr_owner", 250000, transfers.StatusFailed)
 
-	path := "/transfers/" + transferID + "/retry"
+	path := "/api/v1/transfers/" + transferID + "/retry"
 	status, body := s.postKeyed(t, path, access, "retry-1")
 	if status != http.StatusAccepted {
 		t.Fatalf("retry status = %d; body = %s", status, body)
@@ -84,7 +84,7 @@ func TestTransferWebhookSettlesTheTransfer(t *testing.T) {
 	event := fmt.Sprintf(
 		`{"EventID":"evt-transfer-1","Type":"transfer.success","Reference":%q,"AmountMinor":250000,"Currency":"NGN","OccurredAt":"2026-03-12T09:00:00Z"}`,
 		transferProviderReference(t, s, transferID))
-	if status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("webhook status = %d; body = %s", status, resp)
 	}
 	if got := transferColumn(t, s, transferID, "status"); got != transfers.StatusSuccess {
@@ -103,14 +103,14 @@ func TestTransferWebhookSettlesTheTransfer(t *testing.T) {
 	}
 
 	// The provider redelivers: the settlement is acknowledged, not posted twice.
-	if status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("replay status = %d; body = %s", status, resp)
 	}
 	if payable := transfersPayableBalance(t, s); payable != 0 {
 		t.Errorf("TRANSFERS_PAYABLE balance after replay = %v, want 0", payable)
 	}
 	// The owner sees the settled Transfer.
-	if status, body := s.get(t, "/transfers/"+transferID, access); status != http.StatusOK {
+	if status, body := s.get(t, "/api/v1/transfers/"+transferID, access); status != http.StatusOK {
 		t.Fatalf("get transfer status = %d; body = %s", status, body)
 	} else if got := transferStatusField(t, body); got != transfers.StatusSuccess {
 		t.Errorf("transfer status = %q, want %q", got, transfers.StatusSuccess)
@@ -129,7 +129,7 @@ func TestTransferWebhookRecordsAMismatch(t *testing.T) {
 	event := fmt.Sprintf(
 		`{"EventID":"evt-transfer-2","Type":"transfer.success","Reference":%q,"AmountMinor":999,"Currency":"NGN","OccurredAt":"2026-03-12T09:00:00Z"}`,
 		transferProviderReference(t, s, transferID))
-	if status, resp := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, resp := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("webhook status = %d; body = %s", status, resp)
 	}
 	if got := transferColumn(t, s, transferID, "status"); got != transfers.StatusProcessing {
@@ -292,7 +292,7 @@ func transfersPayableBalance(t *testing.T, s *salaryServer) int64 {
 // createBeneficiary adds a Beneficiary the Transfer can be paid to.
 func createBeneficiary(t *testing.T, s *salaryServer, access string) string {
 	t.Helper()
-	status, body := s.post(t, "/beneficiaries",
+	status, body := s.post(t, "/api/v1/beneficiaries",
 		`{"name":"Chukwudi","category":"family","bank_code":"001","account_number":"0123456789","narration":"monthly support"}`,
 		access)
 	if status != http.StatusCreated {

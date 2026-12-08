@@ -51,7 +51,7 @@ func TestNotificationEndpoints(t *testing.T) {
 	seedNotification(t, s, userID, notifications.EventSplitCompleted)
 	benNotificationID := seedNotification(t, s, otherID, notifications.EventSecurityAlert)
 
-	status, body := s.get(t, "/notifications", access)
+	status, body := s.get(t, "/api/v1/notifications", access)
 	if status != http.StatusOK {
 		t.Fatalf("list status = %d; body = %s", status, body)
 	}
@@ -75,20 +75,20 @@ func TestNotificationEndpoints(t *testing.T) {
 	}
 	baseline := len(payload.Notifications)
 
-	if status, _ = s.post(t, "/notifications/"+notificationID+"/read", "", access); status != http.StatusOK {
+	if status, _ = s.post(t, "/api/v1/notifications/"+notificationID+"/read", "", access); status != http.StatusOK {
 		t.Errorf("mark read status = %d, want 200", status)
 	}
 	// Marking again is idempotent, not a 404.
-	if status, _ = s.post(t, "/notifications/"+notificationID+"/read", "", access); status != http.StatusOK {
+	if status, _ = s.post(t, "/api/v1/notifications/"+notificationID+"/read", "", access); status != http.StatusOK {
 		t.Errorf("second mark read status = %d, want 200", status)
 	}
 	// Another User's notification does not exist for the caller.
-	if status, body := s.post(t, "/notifications/"+seedNotification(t, s, otherID, notifications.EventSplitFailed)+"/read", "", access); status != http.StatusNotFound {
+	if status, body := s.post(t, "/api/v1/notifications/"+seedNotification(t, s, otherID, notifications.EventSplitFailed)+"/read", "", access); status != http.StatusNotFound {
 		t.Errorf("other user's notification status = %d; body = %s", status, body)
 	}
 
 	// The unread filter drops the read row.
-	if status, body = s.get(t, "/notifications?unread=true", access); status != http.StatusOK {
+	if status, body = s.get(t, "/api/v1/notifications?unread=true", access); status != http.StatusOK {
 		t.Fatalf("unread list status = %d; body = %s", status, body)
 	} else if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatalf("decode unread list: %v", err)
@@ -97,7 +97,7 @@ func TestNotificationEndpoints(t *testing.T) {
 			len(payload.Notifications), baseline-1)
 	}
 
-	if status, _ = s.get(t, "/notifications", ""); status != http.StatusUnauthorized {
+	if status, _ = s.get(t, "/api/v1/notifications", ""); status != http.StatusUnauthorized {
 		t.Errorf("unauthenticated list status = %d, want 401", status)
 	}
 }
@@ -109,7 +109,7 @@ func TestNotificationPreferencesEndpoints(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	status, body := s.get(t, "/notification-preferences", access)
+	status, body := s.get(t, "/api/v1/notification-preferences", access)
 	if status != http.StatusOK {
 		t.Fatalf("preferences status = %d; body = %s", status, body)
 	}
@@ -129,11 +129,11 @@ func TestNotificationPreferencesEndpoints(t *testing.T) {
 
 	// Mute an optional event.
 	muteBody := `{"event_key":"salary_received","muted":true}`
-	if status, body = s.patch(t, "/notification-preferences", muteBody, access); status != http.StatusOK {
+	if status, body = s.patch(t, "/api/v1/notification-preferences", muteBody, access); status != http.StatusOK {
 		t.Fatalf("mute status = %d; body = %s", status, body)
 	}
 	// The list reflects it.
-	if status, body = s.get(t, "/notification-preferences", access); status != http.StatusOK {
+	if status, body = s.get(t, "/api/v1/notification-preferences", access); status != http.StatusOK {
 		t.Fatalf("preferences status = %d", status)
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -150,15 +150,15 @@ func TestNotificationPreferencesEndpoints(t *testing.T) {
 	}
 
 	// A mandatory notice cannot be muted.
-	if status, body = s.patch(t, "/notification-preferences", `{"event_key":"transfer_failed","muted":true}`, access); status != http.StatusUnprocessableEntity {
+	if status, body = s.patch(t, "/api/v1/notification-preferences", `{"event_key":"transfer_failed","muted":true}`, access); status != http.StatusUnprocessableEntity {
 		t.Errorf("mandatory mute status = %d; body = %s", status, body)
 	}
 	// An unknown event key is refused.
-	if status, body = s.patch(t, "/notification-preferences", `{"event_key":"not_an_event","muted":true}`, access); status != http.StatusUnprocessableEntity {
+	if status, body = s.patch(t, "/api/v1/notification-preferences", `{"event_key":"not_an_event","muted":true}`, access); status != http.StatusUnprocessableEntity {
 		t.Errorf("unknown event status = %d; body = %s", status, body)
 	}
 
-	if status, _ = s.get(t, "/notification-preferences", ""); status != http.StatusUnauthorized {
+	if status, _ = s.get(t, "/api/v1/notification-preferences", ""); status != http.StatusUnauthorized {
 		t.Errorf("unauthenticated preferences status = %d, want 401", status)
 	}
 }
@@ -170,7 +170,7 @@ func TestMutedOptionalAlertsStayMuted(t *testing.T) {
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 	userID := userIDForEmail(t, s, "ada@example.com")
 
-	if status, _ := s.patch(t, "/notification-preferences", `{"event_key":"salary_received","muted":true}`, access); status != http.StatusOK {
+	if status, _ := s.patch(t, "/api/v1/notification-preferences", `{"event_key":"salary_received","muted":true}`, access); status != http.StatusOK {
 		t.Fatalf("mute status = %d", status)
 	}
 	tx, err := s.pool.Begin(t.Context())

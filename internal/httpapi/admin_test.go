@@ -70,7 +70,7 @@ func (s *adminServer) createAdmin(t *testing.T) {
 
 func (s *adminServer) adminLogin(t *testing.T, email, password string) (int, []byte) {
 	t.Helper()
-	return s.post(t, "/admin/auth/login", `{"email":"`+email+`","password":"`+password+`"}`, "")
+	return s.post(t, "/api/v1/admin/auth/login", `{"email":"`+email+`","password":"`+password+`"}`, "")
 }
 
 func (s *adminServer) adminAccess(t *testing.T) string {
@@ -108,7 +108,7 @@ func TestAdminLoginScopesTokens(t *testing.T) {
 	userAccess := s.verifiedKYCAccess(t, "ada@example.com")
 
 	t.Run("admin token opens admin routes", func(t *testing.T) {
-		status, body := s.get(t, "/admin/me", adminToken)
+		status, body := s.get(t, "/api/v1/admin/me", adminToken)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body = %s", status, body)
 		}
@@ -118,14 +118,14 @@ func TestAdminLoginScopesTokens(t *testing.T) {
 	})
 
 	t.Run("user token is rejected on admin routes", func(t *testing.T) {
-		status, body := s.get(t, "/admin/users", userAccess)
+		status, body := s.get(t, "/api/v1/admin/users", userAccess)
 		if status != http.StatusForbidden {
 			t.Errorf("status = %d, want 403; body = %s", status, body)
 		}
 	})
 
 	t.Run("admin token is rejected on user routes", func(t *testing.T) {
-		for _, path := range []string{"/me", "/wallets", "/salary-account"} {
+		for _, path := range []string{"/api/v1/me", "/api/v1/wallets", "/api/v1/salary-account"} {
 			status, body := s.get(t, path, adminToken)
 			if status != http.StatusForbidden {
 				t.Errorf("GET %s status = %d, want 403; body = %s", path, status, body)
@@ -134,7 +134,7 @@ func TestAdminLoginScopesTokens(t *testing.T) {
 	})
 
 	t.Run("there is no admin self-signup and customer login refuses admins", func(t *testing.T) {
-		status, _ := s.post(t, "/admin/register",
+		status, _ := s.post(t, "/api/v1/admin/register",
 			`{"first_name":"Eve","last_name":"Admin","email":"eve@example.com","password":"admin-password-12","confirm_password":"admin-password-12"}`, "")
 		if status != http.StatusNotFound {
 			t.Errorf("admin register status = %d, want 404", status)
@@ -143,7 +143,7 @@ func TestAdminLoginScopesTokens(t *testing.T) {
 		if status != http.StatusUnauthorized {
 			t.Errorf("customer admin login status = %d, want 401", status)
 		}
-		status, _ = s.post(t, "/auth/login",
+		status, _ = s.post(t, "/api/v1/auth/login",
 			`{"email":"admin@paysplit.test","password":"`+adminPassword+`"}`, "")
 		if status != http.StatusUnauthorized {
 			t.Errorf("admin customer login status = %d, want 401", status)
@@ -151,7 +151,7 @@ func TestAdminLoginScopesTokens(t *testing.T) {
 	})
 
 	t.Run("admin routes require a token", func(t *testing.T) {
-		status, _ := s.get(t, "/admin/users", "")
+		status, _ := s.get(t, "/api/v1/admin/users", "")
 		if status != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", status)
 		}
@@ -164,12 +164,12 @@ func TestAdminListsSearchesAndInspectsUsers(t *testing.T) {
 	adminToken := s.adminAccess(t)
 
 	adaAccess := s.verifiedKYCAccess(t, "ada@example.com")
-	if status, body := s.post(t, "/salary-account/provision", "{}", adaAccess); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/salary-account/provision", "{}", adaAccess); status != http.StatusOK {
 		t.Fatalf("provision status = %d; body = %s", status, body)
 	}
 	s.verifiedKYCAccess(t, "grace@example.com")
 
-	status, body := s.get(t, "/admin/users?search=ada%40", adminToken)
+	status, body := s.get(t, "/api/v1/admin/users?search=ada%40", adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("search status = %d; body = %s", status, body)
 	}
@@ -199,7 +199,7 @@ func TestAdminListsSearchesAndInspectsUsers(t *testing.T) {
 	}
 
 	adaID := userIDByEmail(t, s, "ada@example.com")
-	status, body = s.get(t, "/admin/users/"+adaID, adminToken)
+	status, body = s.get(t, "/api/v1/admin/users/"+adaID, adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("detail status = %d; body = %s", status, body)
 	}
@@ -224,7 +224,7 @@ func TestAdminListsSearchesAndInspectsUsers(t *testing.T) {
 		}
 	}
 
-	status, _ = s.get(t, "/admin/users/usr_missing", adminToken)
+	status, _ = s.get(t, "/api/v1/admin/users/usr_missing", adminToken)
 	if status != http.StatusNotFound {
 		t.Errorf("unknown user status = %d, want 404", status)
 	}
@@ -236,28 +236,28 @@ func TestAdminSeesPlatformSalaryTransactions(t *testing.T) {
 	adminToken := s.adminAccess(t)
 
 	access := s.verifiedKYCAccess(t, "ada@example.com")
-	if status, body := s.post(t, "/salary-account/provision", "{}", access); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/salary-account/provision", "{}", access); status != http.StatusOK {
 		t.Fatalf("provision status = %d; body = %s", status, body)
 	}
 	walletID := createWallet(t, s.salaryServer, access, "Rent")
-	status, body := s.post(t, "/split-rules",
+	status, body := s.post(t, "/api/v1/split-rules",
 		`{"name":"Rent split","wallet_id":"`+walletID+`","fixed_minor":500000,"priority":1}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("create split rule status = %d; body = %s", status, body)
 	}
 	ruleID := splitRuleID(t, body)
-	if status, body = s.post(t, "/split-rules/"+ruleID+"/activate", "", access); status != http.StatusOK {
+	if status, body = s.post(t, "/api/v1/split-rules/"+ruleID+"/activate", "", access); status != http.StatusOK {
 		t.Fatalf("activate status = %d; body = %s", status, body)
 	}
 
 	event := fmt.Sprintf(
 		`{"EventID":"evt-admin-1","Type":"charge.success","Reference":"ps-admin-1","AmountMinor":25000000,"Currency":"NGN","Destination":%q,"OccurredAt":"2026-03-12T09:00:00Z"}`,
 		accountNumber(t, s.salaryServer, "ada@example.com"))
-	if status, body := s.postWebhook(t, "/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
+	if status, body := s.postWebhook(t, "/api/v1/webhooks/paystack", event, paymentWebhookSecret); status/100 != 2 {
 		t.Fatalf("webhook status = %d; body = %s", status, body)
 	}
 
-	status, body = s.get(t, "/admin/salary-transactions?search=ada", adminToken)
+	status, body = s.get(t, "/api/v1/admin/salary-transactions?search=ada", adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("transactions status = %d; body = %s", status, body)
 	}
@@ -298,28 +298,28 @@ func TestAdminPayInConfirmsAndSplitsOnce(t *testing.T) {
 	adminToken := s.adminAccess(t)
 
 	userAccess := s.verifiedKYCAccess(t, "ada@example.com")
-	if status, body := s.post(t, "/salary-account/provision", "{}", userAccess); status != http.StatusOK {
+	if status, body := s.post(t, "/api/v1/salary-account/provision", "{}", userAccess); status != http.StatusOK {
 		t.Fatalf("provision status = %d; body = %s", status, body)
 	}
 	walletID := createWallet(t, s.salaryServer, userAccess, "Rent")
-	status, body := s.post(t, "/split-rules",
+	status, body := s.post(t, "/api/v1/split-rules",
 		`{"name":"Rent split","wallet_id":"`+walletID+`","fixed_minor":500000,"priority":1}`, userAccess)
 	if status != http.StatusCreated {
 		t.Fatalf("create split rule status = %d; body = %s", status, body)
 	}
 	ruleID := splitRuleID(t, body)
-	if status, body = s.post(t, "/split-rules/"+ruleID+"/activate", "", userAccess); status != http.StatusOK {
+	if status, body = s.post(t, "/api/v1/split-rules/"+ruleID+"/activate", "", userAccess); status != http.StatusOK {
 		t.Fatalf("activate status = %d; body = %s", status, body)
 	}
 	userID := userIDByEmail(t, s, "ada@example.com")
 
 	payInBody := `{"user_id":"` + userID + `","amount_minor":25000000}`
-	status, body, _ = s.request(t, http.MethodPost, "/admin/pay-ins", payInBody, adminToken, nil)
+	status, body, _ = s.request(t, http.MethodPost, "/api/v1/admin/pay-ins", payInBody, adminToken, nil)
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("pay-in without key status = %d, want 422; body = %s", status, body)
 	}
 
-	status, body, _ = s.request(t, http.MethodPost, "/admin/pay-ins", payInBody, adminToken,
+	status, body, _ = s.request(t, http.MethodPost, "/api/v1/admin/pay-ins", payInBody, adminToken,
 		map[string]string{"Idempotency-Key": "payin-key-1"})
 	if status != http.StatusCreated {
 		t.Fatalf("create pay-in status = %d; body = %s", status, body)
@@ -346,7 +346,7 @@ func TestAdminPayInConfirmsAndSplitsOnce(t *testing.T) {
 
 	// The same key and body replays the stored response instead of creating a
 	// second Pay-in.
-	status, _, header := s.request(t, http.MethodPost, "/admin/pay-ins", payInBody, adminToken,
+	status, _, header := s.request(t, http.MethodPost, "/api/v1/admin/pay-ins", payInBody, adminToken,
 		map[string]string{"Idempotency-Key": "payin-key-1"})
 	if status != http.StatusCreated || header.Get("Idempotent-Replayed") != "true" {
 		t.Errorf("replay status = %d, replayed = %q; want 201 and replayed", status, header.Get("Idempotent-Replayed"))
@@ -360,18 +360,18 @@ func TestAdminPayInConfirmsAndSplitsOnce(t *testing.T) {
 	}
 
 	// The Pay-in is listable and inspectable while pending.
-	status, body = s.get(t, "/admin/pay-ins", adminToken)
+	status, body = s.get(t, "/api/v1/admin/pay-ins", adminToken)
 	if status != http.StatusOK || !strings.Contains(string(body), created.PayIn.ID) {
 		t.Fatalf("list status = %d; body = %s", status, body)
 	}
-	status, body = s.get(t, "/admin/pay-ins/"+created.PayIn.ID, adminToken)
+	status, body = s.get(t, "/api/v1/admin/pay-ins/"+created.PayIn.ID, adminToken)
 	if status != http.StatusOK || !strings.Contains(string(body), `"status":"pending"`) {
 		t.Fatalf("detail status = %d; body = %s", status, body)
 	}
 
 	// simulate-credit goes through the signed webhook handler and is labelled
 	// test_mode.
-	status, body, _ = s.request(t, http.MethodPost, "/admin/pay-ins/"+created.PayIn.ID+"/simulate-credit", "", adminToken, nil)
+	status, body, _ = s.request(t, http.MethodPost, "/api/v1/admin/pay-ins/"+created.PayIn.ID+"/simulate-credit", "", adminToken, nil)
 	if status/100 != 2 {
 		t.Fatalf("simulate-credit status = %d; body = %s", status, body)
 	}
@@ -395,7 +395,7 @@ func TestAdminPayInConfirmsAndSplitsOnce(t *testing.T) {
 	}
 
 	// The intent is confirmed and linked to the Salary Payment.
-	status, body = s.get(t, "/admin/pay-ins/"+created.PayIn.ID, adminToken)
+	status, body = s.get(t, "/api/v1/admin/pay-ins/"+created.PayIn.ID, adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("detail after credit status = %d; body = %s", status, body)
 	}
@@ -407,7 +407,7 @@ func TestAdminPayInConfirmsAndSplitsOnce(t *testing.T) {
 	}
 
 	// A second simulation is refused, so a Pay-in confirms once.
-	status, body, _ = s.request(t, http.MethodPost, "/admin/pay-ins/"+created.PayIn.ID+"/simulate-credit", "", adminToken, nil)
+	status, body, _ = s.request(t, http.MethodPost, "/api/v1/admin/pay-ins/"+created.PayIn.ID+"/simulate-credit", "", adminToken, nil)
 	if status != http.StatusConflict {
 		t.Errorf("second simulate-credit status = %d, want 409; body = %s", status, body)
 	}
@@ -421,7 +421,7 @@ func TestAdminPayInRequiresAnActiveSalaryAccount(t *testing.T) {
 	s.verifiedKYCAccess(t, "ada@example.com")
 	userID := userIDByEmail(t, s, "ada@example.com")
 
-	status, body, _ := s.request(t, http.MethodPost, "/admin/pay-ins",
+	status, body, _ := s.request(t, http.MethodPost, "/api/v1/admin/pay-ins",
 		`{"user_id":"`+userID+`","amount_minor":1000}`, adminToken,
 		map[string]string{"Idempotency-Key": "payin-key-no-account"})
 	if status != http.StatusUnprocessableEntity {
@@ -434,7 +434,7 @@ func TestAdminProfileAndPasswordAndAudit(t *testing.T) {
 	s.createAdmin(t)
 	adminToken := s.adminAccess(t)
 
-	status, body := s.patch(t, "/admin/me", `{"first_name":"Ada","last_name":"Admin"}`, adminToken)
+	status, body := s.patch(t, "/api/v1/admin/me", `{"first_name":"Ada","last_name":"Admin"}`, adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("patch me status = %d; body = %s", status, body)
 	}
@@ -442,12 +442,12 @@ func TestAdminProfileAndPasswordAndAudit(t *testing.T) {
 		t.Errorf("body = %s, want the updated name", body)
 	}
 
-	status, _ = s.post(t, "/admin/me/password",
+	status, _ = s.post(t, "/api/v1/admin/me/password",
 		`{"current_password":"wrong-password-99","password":"new-admin-pass-99","confirm_password":"new-admin-pass-99"}`, adminToken)
 	if status != http.StatusUnauthorized {
 		t.Errorf("wrong current password status = %d, want 401", status)
 	}
-	status, body = s.post(t, "/admin/me/password",
+	status, body = s.post(t, "/api/v1/admin/me/password",
 		`{"current_password":"`+adminPassword+`","password":"new-admin-pass-99","confirm_password":"new-admin-pass-99"}`, adminToken)
 	if status != http.StatusOK {
 		t.Fatalf("change password status = %d; body = %s", status, body)
