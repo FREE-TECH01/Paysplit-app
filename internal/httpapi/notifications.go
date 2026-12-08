@@ -139,10 +139,10 @@ func notificationPayload(n *notifications.Notification) map[string]any {
 		"event_key":  n.EventKey,
 		"class":      n.Class,
 		"read":       n.ReadAt != nil,
-		"created_at": n.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		"created_at": formatTimestamp(n.CreatedAt),
 	}
 	if n.ReadAt != nil {
-		payload["read_at"] = n.ReadAt.Format("2006-01-02T15:04:05Z07:00")
+		payload["read_at"] = formatTimestamp(*n.ReadAt)
 	}
 	return payload
 }
