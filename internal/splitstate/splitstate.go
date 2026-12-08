@@ -37,6 +37,10 @@ const (
 const (
 	SkipInsufficientFunds = "insufficient_funds"
 	SkipZeroAmount        = "zero_amount"
+	// SkipDestinationUnavailable reports a Destination the engine may not
+	// pay: the Wallet it targets is soft-deleted, so earmarking money into
+	// it would leave funds nobody can see (spec §7).
+	SkipDestinationUnavailable = "destination_unavailable"
 )
 
 // RecordAllocation applies one Transfer's answer to its Allocation and
