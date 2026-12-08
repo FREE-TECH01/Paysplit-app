@@ -39,7 +39,7 @@ func TestNotificationTimestampsAreUTC(t *testing.T) {
 	userID := userIDForEmail(t, s, "ada@example.com")
 	notificationID := seedNotification(t, s, userID, notifications.EventSecurityAlert)
 
-	status, body := s.get(t, "/notifications", access)
+	status, body := s.get(t, "/api/v1/notifications", access)
 	if status != http.StatusOK {
 		t.Fatalf("list status = %d; body = %s", status, body)
 	}
@@ -61,7 +61,7 @@ func TestNotificationTimestampsAreUTC(t *testing.T) {
 	}
 	assertUTCTimestamp(t, "GET /notifications", "created_at", created)
 
-	status, body = s.post(t, "/notifications/"+notificationID+"/read", "", access)
+	status, body = s.post(t, "/api/v1/notifications/"+notificationID+"/read", "", access)
 	if status != http.StatusOK {
 		t.Fatalf("mark read status = %d; body = %s", status, body)
 	}
@@ -88,7 +88,7 @@ func TestHistoryTimestampsAreUTC(t *testing.T) {
 	userID := userIDForEmail(t, s, "ada@example.com")
 	salaryEntryID, _ := seedHistory(t, s, userID)
 
-	status, body := s.get(t, "/transactions", access)
+	status, body := s.get(t, "/api/v1/transactions", access)
 	if status != http.StatusOK {
 		t.Fatalf("list status = %d; body = %s", status, body)
 	}
@@ -105,7 +105,7 @@ func TestHistoryTimestampsAreUTC(t *testing.T) {
 		assertUTCTimestamp(t, "GET /transactions", "created_at", movement["created_at"].(string))
 	}
 
-	status, body = s.get(t, "/transactions/"+salaryEntryID, access)
+	status, body = s.get(t, "/api/v1/transactions/"+salaryEntryID, access)
 	if status != http.StatusOK {
 		t.Fatalf("detail status = %d; body = %s", status, body)
 	}
@@ -122,7 +122,7 @@ func TestHistoryTimestampsAreUTC(t *testing.T) {
 	from := url.QueryEscape(time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339))
 	to := url.QueryEscape(time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
 	status, body, headers := doKeyed(t, s, http.MethodGet,
-		"/statements?from="+from+"&to="+to, "", access, "")
+		"/api/v1/statements?from="+from+"&to="+to, "", access, "")
 	if status != http.StatusOK {
 		t.Fatalf("statement status = %d; body = %s", status, body)
 	}
@@ -144,7 +144,7 @@ func TestHistoryTimestampsAreUTC(t *testing.T) {
 	offsetFrom := url.QueryEscape("2026-06-01T00:30:00+03:00")
 	offsetTo := url.QueryEscape("2026-06-02T00:30:00+03:00")
 	status, _, headers = doKeyed(t, s, http.MethodGet,
-		"/statements?from="+offsetFrom+"&to="+offsetTo, "", access, "")
+		"/api/v1/statements?from="+offsetFrom+"&to="+offsetTo, "", access, "")
 	if status != http.StatusOK {
 		t.Fatalf("offset statement status = %d", status)
 	}
@@ -161,14 +161,14 @@ func TestWalletTimestampsAreUTC(t *testing.T) {
 	s := newSalaryServer(t)
 	access := s.verifiedKYCAccess(t, "ada@example.com")
 
-	status, body := s.post(t, "/wallets", `{"name":"Rent"}`, access)
+	status, body := s.post(t, "/api/v1/wallets", `{"name":"Rent"}`, access)
 	if status != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201; body = %s", status, body)
 	}
 	walletID := walletID(t, body)
 	fundViaLedger(t, s, "ada@example.com", walletID, 50000)
 
-	status, body, _ = doKeyed(t, s, http.MethodPost, "/wallets/"+walletID+"/return",
+	status, body, _ = doKeyed(t, s, http.MethodPost, "/api/v1/wallets/"+walletID+"/return",
 		`{"amount_minor":20000}`, access, "key-timestamps-utc")
 	if status != http.StatusCreated {
 		t.Fatalf("return status = %d, want 201; body = %s", status, body)
@@ -181,7 +181,7 @@ func TestWalletTimestampsAreUTC(t *testing.T) {
 	}
 	assertUTCTimestamp(t, "POST /wallets/{id}/return", "created_at", returned.WalletReturn["created_at"].(string))
 
-	status, body = s.get(t, "/wallets/"+walletID+"/transactions?limit=1", access)
+	status, body = s.get(t, "/api/v1/wallets/"+walletID+"/transactions?limit=1", access)
 	if status != http.StatusOK {
 		t.Fatalf("transactions status = %d; body = %s", status, body)
 	}

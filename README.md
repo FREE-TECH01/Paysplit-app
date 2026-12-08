@@ -269,7 +269,9 @@ Stripe Identity, Persona, Didit, or Sumsub for international jurisdictions.
 
 **OpenAPI**: Manual YAML 3.0 specification (`openapi.yaml`). Generated from the
 existing handler signatures and validated against the PRD spec. Swagger UI served
-at `/docs` via a local file server. Postman collection derivable via the Postman
+at `/docs`, served by the API itself: `openapi.yaml` and the Swagger UI page are
+embedded into the binary at build time, so the container image serves them with
+no external file server. Postman collection derivable via the Postman
 Importer.
 
 **Deployment**: Render (free tier) for the API + worker combined into one
