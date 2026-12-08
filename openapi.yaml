@@ -2120,10 +2120,16 @@ paths:
         "401":
           description: Unauthorized
   # --- Webhooks ---
+  # Both callbacks live under the versioned base path, and neither route is
+  # mounted at all while its webhook secret is unset, so an unsigned event can
+  # never reach the handler that would act on it.
   /api/v1/webhooks/paystack:
     post:
       summary: Paystack webhook
-      description: Paystack payment webhook. The signature is verified if a webhook secret is configured.
+      description: >
+        Paystack payment webhook. The signature is verified against the
+        configured Paystack webhook secret over the exact request body before
+        the event is read.
       operationId: paystackWebhook
       responses:
         "202":
@@ -2135,23 +2141,57 @@ paths:
                 properties:
                   status:
                     type: string
+                    enum: [recorded, ignored]
+                  salary_payment:
+                    type: string
+                    description: >
+                      The Salary Payment this callback recorded. Absent when the
+                      event was ignored.
         "400":
-          description: Invalid webhook body or signature
+          description: Invalid webhook body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "401":
+          description: Unauthorized - the webhook signature is invalid
   /api/v1/webhooks/dojah:
     post:
       summary: Dojah verification webhook
-      description: Dojah verification webhook. The signature is verified if a secret is configured.
+      description: >
+        Dojah verification webhook. The signature is verified against the
+        configured verification webhook secret before the event is read.
       operationId: dojahWebhook
       responses:
-        "202":
-          description: Webhook accepted
+        "200":
+          description: The verification decision was applied
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: string
+                  kyc:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [not_started, in_progress, pending_review, action_required, approved, rejected, re_verification_required]
+                      failure_reason:
+                        type: string
+                      attempts:
+                        type: integer
+        "400":
+          description: Invalid webhook body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/error"
+        "401":
+          description: Unauthorized - the webhook signature is invalid
+        "404":
+          description: The provider reference is unknown
+        "409":
+          description: This verification has already been decided
   # --- Internal ---
   /api/v1/internal/tick:
     post:

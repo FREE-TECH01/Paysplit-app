@@ -72,7 +72,7 @@ func realPaymentServer(t *testing.T) *httptest.Server {
 
 func postWebhook(t *testing.T, server *httptest.Server, signature, body string) int {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, server.URL+"/webhooks/paystack", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/webhooks/paystack", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new webhook request: %v", err)
 	}
