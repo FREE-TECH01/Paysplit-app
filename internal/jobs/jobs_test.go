@@ -700,6 +700,19 @@ func settleTransfer(t *testing.T, pool *pgxpool.Pool, slug string, amountMinor i
 	return transferID, reference
 }
 
+// settleTransferAt is settleTransfer with the settlement moment pinned, so a
+// test can order the settled Transfers the daily Ledger reconciliation walks
+// through. The Transfer's ID is "tr_" + slug.
+func settleTransferAt(t *testing.T, pool *pgxpool.Pool, slug string, amountMinor int64, settledAt time.Time) (string, string) {
+	t.Helper()
+	transferID, reference := settleTransfer(t, pool, slug, amountMinor)
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE transfers SET settled_at = $2 WHERE id = $1`, transferID, settledAt); err != nil {
+		t.Fatalf("pin settled_at for %q: %v", slug, err)
+	}
+	return transferID, reference
+}
+
 // countReconciliationIssues reports how many issues of a kind are open against
 // one Transfer.
 func countReconciliationIssues(t *testing.T, pool *pgxpool.Pool, transferID string) int {

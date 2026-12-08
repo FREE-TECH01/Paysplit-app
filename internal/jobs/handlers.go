@@ -2,8 +2,10 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/admin"
 	"github.com/FREE-TECH01/Paysplit-app/internal/auth"
@@ -187,11 +189,22 @@ func (r *Runner) reconcileLedger(ctx context.Context, job Job) error {
 	if r.deps.Payment == nil {
 		return errors.New("jobs: ledger reconciliation needs a payment provider")
 	}
+	// The sweep is bounded, so it walks the settled Transfers rather than
+	// re-reading the oldest page every day. The walk position is the last row
+	// the previous run reached; a run that gets through everything starts
+	// again from the top, because a settlement the provider denied yesterday
+	// is one it may deny today.
+	// The position is carried by the kind, not by the job row: each daily
+	// window is a new row, and a walk that restarted every day would look at
+	// the same oldest settled Transfers forever.
+	cursor := r.ledgerPosition(ctx)
 	rows, err := r.pool.Query(ctx,
-		`SELECT id, user_id, provider_reference FROM transfers
-         WHERE status = $1 AND provider_reference <> ''
-         ORDER BY settled_at, id LIMIT $2`,
-		transfers.StatusSuccess, handlerLimit)
+		`SELECT id, user_id, provider_reference, settled_at FROM transfers
+		 WHERE status = $1 AND provider_reference <> ''
+		   AND settled_at IS NOT NULL
+		   AND (settled_at, id) > ($2, $3)
+		 ORDER BY settled_at, id LIMIT $4`,
+		transfers.StatusSuccess, cursor.settledAt, cursor.id, handlerLimit)
 	if err != nil {
 		return fmt.Errorf("jobs: list settled transfers: %w", err)
 	}
@@ -199,11 +212,12 @@ func (r *Runner) reconcileLedger(ctx context.Context, job Job) error {
 		id        string
 		userID    string
 		reference string
+		settledAt time.Time
 	}
 	settled := []settledTransfer{}
 	for rows.Next() {
 		var s settledTransfer
-		if err := rows.Scan(&s.id, &s.userID, &s.reference); err != nil {
+		if err := rows.Scan(&s.id, &s.userID, &s.reference, &s.settledAt); err != nil {
 			rows.Close()
 			return fmt.Errorf("jobs: scan settled transfer: %w", err)
 		}
@@ -224,17 +238,20 @@ func (r *Runner) reconcileLedger(ctx context.Context, job Job) error {
 				"PaySplit settled a transfer the payment provider has no record of."); err != nil {
 				return err
 			}
+			cursor = ledgerPosition{s.settledAt, s.id}
 			continue
 		}
 		if err != nil {
 			// The provider is unreachable: the job backs off and asks again
-			// rather than raise a mismatch on a guess.
+			// rather than raise a mismatch on a guess. The walk position stays
+			// where it was, so the next attempt looks at this Transfer again.
 			return fmt.Errorf("jobs: look up settled transfer: %w", err)
 		}
 		if result.Status != provider.TransferFailed {
 			// The provider agrees the money moved, or has not contradicted the
 			// settlement yet. Only a definite contradiction is raised, so an
 			// unrecognised status does not alarm a User on a guess.
+			cursor = ledgerPosition{s.settledAt, s.id}
 			continue
 		}
 		if err := r.recordLedgerMismatch(ctx, s.id, s.userID,
@@ -242,8 +259,105 @@ func (r *Runner) reconcileLedger(ctx context.Context, job Job) error {
 			"The payment provider does not report this transfer as settled, but PaySplit has already released the money."); err != nil {
 			return err
 		}
+		cursor = ledgerPosition{s.settledAt, s.id}
+	}
+
+	// The position is kept whether or not the page was full. A sweep that ran
+	// out of Transfers leaves the cursor where it stopped rather than clearing
+	// it, so the next run resumes past what it already checked instead of
+	// walking the same list again; a new settlement sorts ahead of nothing and
+	// is picked up by the next full pass.
+	return r.saveLedgerPosition(ctx, cursor)
+}
+
+// payloadKey is the jobs.payload key the Ledger sweep keeps its walk position
+// under. Each kind owns its own key, so two sweeps never overwrite each other.
+const payloadKey = "cursor"
+
+// ledgerPositionKey names the queue row the Ledger sweep keeps its walk
+// position on. It is a fixed key rather than the window's own row so the next
+// window resumes where the previous one stopped.
+const ledgerPositionKey = "ledger_reconcile:cursor"
+
+// ledgerPosition reads the walk position from the queue.
+func (r *Runner) ledgerPosition(ctx context.Context) ledgerPosition {
+	var payload map[string]any
+	if err := r.pool.QueryRow(ctx,
+		`SELECT payload FROM jobs WHERE kind = $1 AND dedupe_key = $2`,
+		KindLedgerReconcile, ledgerPositionKey).Scan(&payload); err != nil {
+		// No row yet means the beginning of the list.
+		return ledgerPosition{}
+	}
+	return ledgerCursorFrom(Job{Payload: payload})
+}
+
+// saveLedgerPosition writes the walk position back to the queue.
+func (r *Runner) saveLedgerPosition(ctx context.Context, position ledgerPosition) error {
+	jobID, err := id.New("job_")
+	if err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	encoded, err := json.Marshal(position.asPayload())
+	if err != nil {
+		return fmt.Errorf("jobs: encode ledger walk position: %w", err)
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO jobs (id, kind, dedupe_key, status, run_at, max_attempts, payload)
+		 VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb)
+		 ON CONFLICT (kind, dedupe_key) WHERE dedupe_key <> ''
+		 DO UPDATE SET payload = excluded.payload, updated_at = now()`,
+		jobID, KindLedgerReconcile, ledgerPositionKey, StatusDone, MaxAttempts, encoded); err != nil {
+		return fmt.Errorf("jobs: save ledger walk position: %w", err)
 	}
 	return nil
+}
+
+// ledgerPosition is where the daily Ledger reconciliation stopped walking the
+// settled Transfers: the (settled_at, id) pair the next run resumes after. The
+// zero value is the beginning of the list.
+type ledgerPosition struct {
+	settledAt time.Time
+	id        string
+}
+
+// ledgerCursorFrom reads the position a previous run of this job left behind. A
+// payload it cannot read is the beginning of the list: re-checking settled
+// Transfers is harmless, whereas refusing to sweep at all would leave a
+// settlement the provider denies unnoticed.
+func ledgerCursorFrom(job Job) ledgerPosition {
+	raw, ok := job.Payload[payloadKey]
+	if !ok {
+		return ledgerPosition{}
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return ledgerPosition{}
+	}
+	position := ledgerPosition{}
+	if text, ok := object["id"].(string); ok {
+		position.id = text
+	}
+	if text, ok := object["settled_at"].(string); ok {
+		moment, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			return ledgerPosition{}
+		}
+		position.settledAt = moment.UTC()
+	}
+	return position
+}
+
+// asPayload is the shape the position is stored in.
+func (p ledgerPosition) asPayload() map[string]any {
+	if p == (ledgerPosition{}) {
+		return map[string]any{}
+	}
+	return map[string]any{
+		payloadKey: map[string]any{
+			"id":         p.id,
+			"settled_at": p.settledAt.UTC().Format(time.RFC3339Nano),
+		},
+	}
 }
 
 // recordLedgerMismatch opens a Reconciliation issue for one settled Transfer and

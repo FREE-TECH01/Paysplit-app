@@ -88,6 +88,9 @@ type Job struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	CompletedAt *time.Time
+	// Payload is the state the job carries: the walk position of a bounded
+	// sweep, for example. It is read by the handler that owns the kind.
+	Payload map[string]any
 }
 
 // Summary is what one worker sweep did. Tick adds the scheduler's result.
@@ -172,11 +175,11 @@ func (r *Runner) Get(ctx context.Context, jobID string) (*Job, error) {
 	job := &Job{}
 	err := r.pool.QueryRow(ctx,
 		`SELECT id, kind, dedupe_key, status, run_at, attempts, max_attempts,
-		        last_error, locked_at, locked_by, created_at, updated_at, completed_at
+		        last_error, locked_at, locked_by, created_at, updated_at, completed_at, payload
 		 FROM jobs WHERE id = $1`, jobID).
 		Scan(&job.ID, &job.Kind, &job.DedupeKey, &job.Status, &job.RunAt,
 			&job.Attempts, &job.MaxAttempts, &job.LastError, &job.LockedAt,
-			&job.LockedBy, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt)
+			&job.LockedBy, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.Payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("jobs: job %q not found", jobID)
 	}
@@ -328,7 +331,8 @@ func (r *Runner) claimDue(ctx context.Context, now time.Time, limit int) ([]Job,
 		SET status = $5, locked_at = $1, locked_by = $6, attempts = attempts + 1, updated_at = now()
 		FROM due WHERE j.id = due.id
 		RETURNING j.id, j.kind, j.dedupe_key, j.status, j.run_at, j.attempts, j.max_attempts,
-		          j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.completed_at`,
+		          j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.completed_at,
+		  j.payload`,
 		now, staleBefore, limit, StatusPending, StatusRunning, r.workerID)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: claim due jobs: %w", err)
@@ -340,7 +344,7 @@ func (r *Runner) claimDue(ctx context.Context, now time.Time, limit int) ([]Job,
 		job := Job{}
 		if err := rows.Scan(&job.ID, &job.Kind, &job.DedupeKey, &job.Status, &job.RunAt,
 			&job.Attempts, &job.MaxAttempts, &job.LastError, &job.LockedAt, &job.LockedBy,
-			&job.CreatedAt, &job.UpdatedAt, &job.CompletedAt); err != nil {
+			&job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.Payload); err != nil {
 			return nil, fmt.Errorf("jobs: scan claimed job: %w", err)
 		}
 		claimed = append(claimed, job)
