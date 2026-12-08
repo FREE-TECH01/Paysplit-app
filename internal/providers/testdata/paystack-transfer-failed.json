@@ -1,0 +1,15 @@
+{
+  "event": "transfer.failed",
+  "createdAt": 1731000000,
+  "data": {
+    "id": 7712345,
+    "domain": "test",
+    "status": "failed",
+    "reference": "PS-TRANSFER-REF-1",
+    "amount": 500000,
+    "currency": "NGN",
+    "failures": "account_number_fetched_but_unsuccessful",
+    "reason": "The specified account has no transfer capability",
+    "transfer_code": "TRF_7712345"
+  }
+}

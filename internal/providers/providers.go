@@ -20,11 +20,19 @@ type Adapters struct {
 type Options struct {
 	Verification string
 	Payment      string
+	// VerificationAppID and VerificationAppKey are the Dojah credentials.
+	// VerificationBaseURL and PaymentBaseURL default to the provider sandbox
+	// and exist so a test can point an adapter at a recorded endpoint.
+	VerificationAppID   string
+	VerificationAppKey  string
+	VerificationBaseURL string
 	// VerificationWebhookSecret enables signature checking on verification
 	// callbacks. An empty secret leaves the callback endpoint unregistered, so
 	// it can never accept an unsigned event.
 	VerificationWebhookSecret string
 	PaymentWebhookSecret      string
+	PaymentSecretKey          string
+	PaymentBaseURL            string
 	// Email names the transactional email adapter (spec §13); ResendAPIKey
 	// and EmailFrom configure the Resend adapter.
 	Email        string
@@ -32,14 +40,15 @@ type Options struct {
 	EmailFrom    string
 }
 
-// New selects the named adapters. Real sandbox adapters are added as their
-// slices land; the fake adapters are the deterministic default for tests.
+// New selects the named adapters. The fake adapters are the deterministic
+// default for tests and local development; the real ones are selected by name
+// and refuse to come up without their credentials.
 func New(options Options) (Adapters, error) {
-	verification, err := newVerification(options.Verification, options.VerificationWebhookSecret)
+	verification, err := newVerification(options)
 	if err != nil {
 		return Adapters{}, err
 	}
-	payment, err := newPayment(options.Payment, options.PaymentWebhookSecret)
+	payment, err := newPayment(options)
 	if err != nil {
 		return Adapters{}, err
 	}
@@ -67,32 +76,43 @@ func newEmail(options Options) (provider.EmailProvider, error) {
 	}
 }
 
-func newVerification(name, webhookSecret string) (provider.VerificationProvider, error) {
-	switch name {
+func newVerification(options Options) (provider.VerificationProvider, error) {
+	switch options.Verification {
 	case "fake":
 		verification := fake.NewVerification()
-		if webhookSecret != "" {
-			verification.SetWebhookSecret(webhookSecret)
+		if options.VerificationWebhookSecret != "" {
+			verification.SetWebhookSecret(options.VerificationWebhookSecret)
 		}
 		return verification, nil
 	case "dojah":
-		return nil, fmt.Errorf("providers: verification adapter %q is not implemented yet", name)
+		if options.VerificationAppID == "" {
+			return nil, fmt.Errorf("providers: the dojah adapter needs DOJAH_APP_ID")
+		}
+		if options.VerificationAppKey == "" {
+			return nil, fmt.Errorf("providers: the dojah adapter needs DOJAH_APP_KEY")
+		}
+		return NewDojah(options.VerificationAppID, options.VerificationAppKey,
+			options.VerificationBaseURL, options.VerificationWebhookSecret), nil
 	default:
-		return nil, fmt.Errorf("providers: unknown verification adapter %q", name)
+		return nil, fmt.Errorf("providers: unknown verification adapter %q", options.Verification)
 	}
 }
 
-func newPayment(name, webhookSecret string) (provider.PaymentProvider, error) {
-	switch name {
+func newPayment(options Options) (provider.PaymentProvider, error) {
+	switch options.Payment {
 	case "fake":
 		payment := fake.NewPayment()
-		if webhookSecret != "" {
-			payment.SetWebhookSecret(webhookSecret)
+		if options.PaymentWebhookSecret != "" {
+			payment.SetWebhookSecret(options.PaymentWebhookSecret)
 		}
 		return payment, nil
 	case "paystack":
-		return nil, fmt.Errorf("providers: payment adapter %q is not implemented yet", name)
+		if options.PaymentSecretKey == "" {
+			return nil, fmt.Errorf("providers: the paystack adapter needs PAYSTACK_SECRET_KEY")
+		}
+		return NewPaystack(options.PaymentSecretKey, options.PaymentBaseURL,
+			options.PaymentWebhookSecret), nil
 	default:
-		return nil, fmt.Errorf("providers: unknown payment adapter %q", name)
+		return nil, fmt.Errorf("providers: unknown payment adapter %q", options.Payment)
 	}
 }

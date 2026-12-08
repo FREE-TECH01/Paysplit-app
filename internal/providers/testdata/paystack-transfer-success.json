@@ -1,0 +1,12 @@
+{
+  "status": true,
+  "message": "Transfer succeeded",
+  "data": {
+    "transfer_code": "TRF_1x2m8kq0zj",
+    "reference": "SPLIT-TRANSFER-1",
+    "status": "success",
+    "amount": 5000000,
+    "currency": "NGN",
+    "reason": null
+  }
+}

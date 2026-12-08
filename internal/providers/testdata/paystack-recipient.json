@@ -1,0 +1,9 @@
+{
+  "status": true,
+  "message": "Recipient created successfully",
+  "data": {
+    "code": "RCP_8hd92hd",
+    "name": "CHUKWUMBA ACHOLLA",
+    "type": "bank"
+  }
+}

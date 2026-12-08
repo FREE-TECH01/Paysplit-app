@@ -58,6 +58,7 @@ func TestRequireVerifiedGatesRestrictedActions(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-gate",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        99,
 	})
 	if _, err := api.kyc.Start(ctx, verification, userID, kyc.StartInput{

@@ -1,0 +1,24 @@
+{
+  "event": "charge.success",
+  "createdAt": 1731000000,
+  "data": {
+    "id": 3489123,
+    "domain": "test",
+    "status": "success",
+    "reference": "PS-SALARY-REF-1",
+    "amount": 25000000,
+    "currency": "NGN",
+    "gateways_response": "Successful",
+    "channel": "bank",
+    "paidAt": "2024-11-07T21:20:00.000Z",
+    "createdAt": "2024-11-07T21:19:58.000Z",
+    "details": {
+      "account_number": "0123456789",
+      "bank": "test-bank",
+      "name": "PAYSPLIT TEST USER"
+    },
+    "customer": {
+      "email": "ada@example.com"
+    }
+  }
+}

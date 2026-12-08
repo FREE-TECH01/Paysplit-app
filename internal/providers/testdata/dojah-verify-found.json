@@ -1,0 +1,21 @@
+{
+  "code": 0,
+  "description": "Verification Initiated",
+  "data": {
+    "entity": {
+      "bvn": "22233344455",
+      "first_name": "ADA",
+      "middle_name": "NNAMDI",
+      "last_name": "OKONKWO",
+      "gender": "FEMALE",
+      "dob": "1993-05-14",
+      "lga": "ETI-OSA",
+      "state": "LAGOS"
+    },
+    "verification": {
+      "status": "valid",
+      "match_score": 0.97,
+      "liveness": "passed"
+    }
+  }
+}

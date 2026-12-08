@@ -1,0 +1,10 @@
+{
+  "status": true,
+  "message": "Account name verified",
+  "data": {
+    "account_number": "2084307943",
+    "account_name": "CHUKWUMBA ACHOLLA",
+    "bank_id": 7,
+    "currency": "naira"
+  }
+}

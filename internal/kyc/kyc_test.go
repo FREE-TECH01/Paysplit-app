@@ -54,6 +54,7 @@ func TestStartAndVerifyApproved(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-ref-1",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        95,
 	})
 	state, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901"))
@@ -152,6 +153,7 @@ func TestTerminalRejectionIsDistinct(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-late",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        99,
 	})
 	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err == nil {
@@ -180,6 +182,7 @@ func TestPendingResolvedByWebhook(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-pending-2",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        99,
 	})
 	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); !kyc.IsPending(err) {
@@ -312,6 +315,7 @@ func TestApprovedBelowThresholdIsActionRequired(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-low",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        kyc.DefaultMatchThreshold - 1,
 	})
 	state, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901"))
@@ -335,6 +339,7 @@ func TestMatchThresholdIsConfigurable(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-tuned",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        60,
 	})
 	state, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901"))
@@ -381,6 +386,7 @@ func TestIsVerifiedGatesRestrictedActions(t *testing.T) {
 	verification.QueueResult(provider.VerificationResult{
 		ProviderReference: "dojah-ref-9",
 		Status:            provider.VerificationApproved,
+		IdentityFound:     true,
 		MatchScore:        95,
 	})
 	if _, err := store.Start(ctx, verification, userID, startInput("bvn", "12345678901")); err != nil {

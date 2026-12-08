@@ -14,6 +14,13 @@ var (
 	// ErrProviderUnavailable signals a timeout or provider 5xx. The KYC and
 	// Transfer slices map it to the transient provider_unavailable outcome.
 	ErrProviderUnavailable = errors.New("provider unavailable")
+	// ErrProviderTimeout narrows ErrProviderUnavailable to a call that did
+	// not complete in time. The answer is unknown, so the attempt is
+	// uncertain and must be reconciled rather than repeated blindly.
+	ErrProviderTimeout = errors.New("provider timeout")
+	// ErrProviderServerError narrows ErrProviderUnavailable to a 5xx answer.
+	// The provider is up but unwell, so the call may be repeated.
+	ErrProviderServerError = errors.New("provider server error")
 	// ErrInvalidWebhookSignature rejects a callback whose signature check fails.
 	ErrInvalidWebhookSignature = errors.New("invalid webhook signature")
 	// ErrTransferNotFound reports a provider that has no record of a Transfer
@@ -64,6 +71,10 @@ type VerificationResult struct {
 	Status            VerificationStatus
 	Reason            string
 	MatchScore        int
+	// IdentityFound reports whether the provider resolved the identifier to
+	// a real record. Approval requires it: a score the provider could not
+	// attach to an identity proves nothing (spec section 5).
+	IdentityFound bool
 }
 
 // VerificationEvent is a normalized asynchronous verification callback.

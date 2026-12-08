@@ -75,6 +75,16 @@ type Config struct {
 	PaymentWebhookSecret      string
 	KYCMatchThreshold         int32
 
+	// DojahAppID and DojahAppKey configure the Dojah verification adapter;
+	// PaystackSecretKey configures the Paystack payment adapter. The base
+	// URLs default to the provider endpoints and exist so a deployment can
+	// be pointed at a recorded or mocked one.
+	DojahAppID        string
+	DojahAppKey       string
+	DojahBaseURL      string
+	PaystackSecretKey string
+	PaystackBaseURL   string
+
 	// AdminEmail and AdminPassword seed the single admin account at startup.
 	// There is no admin self-signup endpoint (spec §14).
 	AdminEmail    string
@@ -122,6 +132,11 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.PaymentProvider = strings.ToLower(stringFromEnv(getenv, "PAYMENT_PROVIDER", cfg.PaymentProvider))
 	cfg.EmailProvider = strings.ToLower(stringFromEnv(getenv, "EMAIL_PROVIDER", cfg.EmailProvider))
 	cfg.ResendAPIKey = strings.TrimSpace(getenv("RESEND_API_KEY"))
+	cfg.DojahAppID = strings.TrimSpace(getenv("DOJAH_APP_ID"))
+	cfg.DojahAppKey = strings.TrimSpace(getenv("DOJAH_APP_KEY"))
+	cfg.DojahBaseURL = strings.TrimSpace(getenv("DOJAH_BASE_URL"))
+	cfg.PaystackSecretKey = strings.TrimSpace(getenv("PAYSTACK_SECRET_KEY"))
+	cfg.PaystackBaseURL = strings.TrimSpace(getenv("PAYSTACK_BASE_URL"))
 	cfg.EmailFrom = strings.TrimSpace(getenv("EMAIL_FROM"))
 
 	var err error
@@ -185,11 +200,24 @@ func (c Config) validate() error {
 	if c.KYCMatchThreshold < 1 || c.KYCMatchThreshold > 100 {
 		return fmt.Errorf("config: KYC_MATCH_THRESHOLD must be between 1 and 100; got %d", c.KYCMatchThreshold)
 	}
-	if c.PaymentProvider == "paystack" && c.PaymentWebhookSecret == "" {
-		return fmt.Errorf("config: PAYMENT_WEBHOOK_SECRET is required for the paystack payment provider")
+	if c.PaymentProvider == "paystack" {
+		if c.PaymentWebhookSecret == "" {
+			return fmt.Errorf("config: PAYMENT_WEBHOOK_SECRET is required for the paystack payment provider")
+		}
+		if c.PaystackSecretKey == "" {
+			return fmt.Errorf("config: PAYSTACK_SECRET_KEY is required for the paystack payment provider")
+		}
 	}
-	if c.VerificationProvider == "dojah" && c.VerificationWebhookSecret == "" {
-		return fmt.Errorf("config: VERIFICATION_WEBHOOK_SECRET is required for the dojah verification provider")
+	if c.VerificationProvider == "dojah" {
+		if c.VerificationWebhookSecret == "" {
+			return fmt.Errorf("config: VERIFICATION_WEBHOOK_SECRET is required for the dojah verification provider")
+		}
+		if c.DojahAppID == "" {
+			return fmt.Errorf("config: DOJAH_APP_ID is required for the dojah verification provider")
+		}
+		if c.DojahAppKey == "" {
+			return fmt.Errorf("config: DOJAH_APP_KEY is required for the dojah verification provider")
+		}
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		return fmt.Errorf("config: ADMIN_EMAIL and ADMIN_PASSWORD must be set together")
@@ -382,6 +410,9 @@ func (c Config) Redacted() string {
 		"payment_provider":      c.PaymentProvider,
 		"email_provider":        c.EmailProvider,
 		"allow_fake_providers":  c.AllowFakeProviders,
+		"dojah_app_id":          c.DojahAppID,
+		"dojah_app_key":         "<redacted>",
+		"paystack_secret_key":   "<redacted>",
 		"admin_email":           c.AdminEmail,
 		"admin_password":        "<redacted>",
 		"internal_credential":   "<redacted>",
