@@ -51,6 +51,52 @@ CREATE TRIGGER split_allocations_parent_payment
  BEFORE INSERT OR UPDATE ON split_allocations
  FOR EACH ROW EXECUTE FUNCTION split_allocations_require_parent_payment();
 
+-- The pre-flight check, as a function so that an operator can re-run it by
+-- hand after remediating, and so the check itself is covered by a test.
+--
+-- The index below cannot be built inside golang-migrate's transaction with
+-- CONCURRENTLY, so an environment already holding two funded Allocations for
+-- one pair fails here with a bare unique violation that names neither the
+-- pairs nor what to do. This runs first and says both.
+CREATE FUNCTION split_allocations_assert_single_funding() RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+ pair_count BIGINT;
+ offending TEXT;
+BEGIN
+ SELECT count(*), string_agg(detail, E'\n  ' ORDER BY detail)
+  INTO pair_count, offending
+ FROM (
+  SELECT format(
+   'split_rule_id=%s salary_payment_id=%s holds %s funded Allocation(s): %s',
+   a.split_rule_id, a.salary_payment_id, count(*),
+   (SELECT string_agg(x.id, ', ' ORDER BY x.id)
+    FROM split_allocations x
+    WHERE x.split_rule_id = a.split_rule_id
+      AND x.salary_payment_id = a.salary_payment_id
+      AND x.status IN ('success', 'pending', 'retrying'))) AS detail
+  FROM split_allocations a
+  WHERE a.status IN ('success', 'pending', 'retrying')
+  GROUP BY a.split_rule_id, a.salary_payment_id
+  HAVING count(*) > 1
+ ) duplicated;
+
+ IF pair_count > 0 THEN
+  -- The way out is in the MESSAGE, not the HINT: the driver that reports a
+  -- failed migration to the deploy log does not reliably carry a hint through.
+  RAISE EXCEPTION
+   'migration 000019 cannot claim the one-funding backstop: % (Split Rule, Salary Payment) pair(s) hold more than one funded Allocation. Resolving a double funding is a human decision, because the money moved. List them with scripts/duplicate-funded-allocations.sql, resolve each pair by hand, then re-run the migration and re-check with SELECT split_allocations_assert_single_funding();
+  %',
+   pair_count, offending
+   USING ERRCODE = 'check_violation';
+ END IF;
+END;
+$$;
+
+-- Refuse the deploy before the index is attempted, so the failure names what
+-- to fix instead of failing obscurely on a unique violation.
+SELECT split_allocations_assert_single_funding();
+
 -- At most one funded Allocation per (Split Rule, Salary Payment) pair: the
 -- database backstop behind Run Now excluding rules already satisfied for that
 -- payment (spec §8, stories 64 and 67).
@@ -68,9 +114,10 @@ CREATE TRIGGER split_allocations_parent_payment
 -- index, which is what lets Run Now retry them once funds are available
 -- (story 65).
 --
--- An environment that already holds two funded Allocations for one pair will
--- fail here, which is the point: the duplicates have to be resolved before the
--- guarantee can be claimed.
+-- An environment that already holds two funded Allocations for one pair never
+-- reaches this line: the check above refuses the migration first, naming the
+-- pairs. The duplicates have to be resolved before the guarantee can be
+-- claimed either way.
 CREATE UNIQUE INDEX split_allocations_one_funding_idx
  ON split_allocations (split_rule_id, salary_payment_id)
  WHERE status IN ('success', 'pending', 'retrying');
