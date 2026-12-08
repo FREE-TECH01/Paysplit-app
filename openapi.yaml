@@ -69,6 +69,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"first_name": "Ada", "last_name": "Obi", "email": "ada.obi@example.com", "password": "Passw0rd1234!", "confirm_password": "Passw0rd1234!"}
             schema:
               type: object
               required:
@@ -118,6 +119,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"token": "0f9c1e2a-7b34-4c1d-9a55-2f6b8d1e4c70"}
             schema:
               type: object
               required:
@@ -139,6 +141,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"email": "ada.obi@example.com", "password": "Passw0rd1234!"}
             schema:
               type: object
               required:
@@ -175,6 +178,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"refresh_token": "rt_9f2b7c41d8e64a0f9b3c5d2e7a1f8c60"}
             schema:
               type: object
               required:
@@ -211,6 +215,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"email": "ada.obi@example.com"}
             schema:
               type: object
               required:
@@ -231,6 +236,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"token": "0f9c1e2a-7b34-4c1d-9a55-2f6b8d1e4c70", "new_password": "Nigerian1Pass!"}
             schema:
               type: object
               required:
@@ -259,6 +265,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"email": "ada.obi@example.com"}
             schema:
               type: object
               required:
@@ -302,6 +309,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"current_password": "Passw0rd1234!", "password": "Nigerian1Pass!", "confirm_password": "Nigerian1Pass!"}
             schema:
               type: object
               required:
@@ -382,6 +390,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"first_name": "Ada", "last_name": "Obi"}
             schema:
               type: object
               properties:
@@ -453,6 +462,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"identifier_type": "bvn", "identifier": "12345678901", "selfie_base64": "<base64-selfie>"}
             schema:
               type: object
               required:
@@ -693,6 +703,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"day": 25}
             schema:
               type: object
               required:
@@ -764,6 +775,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Chidi Okonkwo", "category": "savings", "bank_code": "057", "account_number": "0123456789", "narration": "June rent"}
             schema:
               type: object
               required:
@@ -819,6 +831,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Chidi Okonkwo", "category": "savings", "bank_code": "057", "account_number": "0123456789", "narration": "July rent"}
             schema:
               type: object
               required:
@@ -867,6 +880,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"account_number": "0123456789", "bank_code": "057"}
             schema:
               type: object
               required:
@@ -935,6 +949,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Rent", "category": "housing", "target": "Landlord account", "description": "Monthly rent reserve"}
             schema:
               type: object
               required:
@@ -1019,6 +1034,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Rent", "category": "housing", "target": "Landlord account", "description": "Monthly rent reserve"}
             schema:
               type: object
               properties:
@@ -1160,6 +1176,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"amount_minor": 2500000}
             schema:
               type: object
               required:
@@ -1260,6 +1277,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Rent 40%", "destination_type": "beneficiary", "destination_id": "ben_7f3a9c21", "method": "percentage", "value": 40, "priority": 1}
             schema:
               type: object
               required:
@@ -1326,6 +1344,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"name": "Rent 40%", "method": "percentage", "value": 40, "priority": 2}
             schema:
               type: object
               properties:
@@ -1516,6 +1535,7 @@ paths:
         description: No fields are read; an empty object is the normal body.
         content:
           application/json:
+            example: {}
             schema:
               type: object
       responses:
@@ -1796,6 +1816,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"transfer_completed": true, "transfer_failed": true, "salary_received": false}
             schema:
               type: object
               properties:
@@ -1821,6 +1842,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"email": "admin@paysplit.test", "password": "AdminPassw0rd1!"}
             schema:
               type: object
               required:
@@ -1911,6 +1933,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"user_id": "usr_2c8f5b13", "amount_minor": 15000000}
             schema:
               type: object
               required:
@@ -1981,6 +2004,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"test_mode": true}
             schema:
               type: object
               properties:
@@ -2034,6 +2058,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"first_name": "Grace", "last_name": "Admin"}
             schema:
               type: object
               properties:
@@ -2075,6 +2100,7 @@ paths:
         required: true
         content:
           application/json:
+            example: {"current_password": "AdminPassw0rd1!", "new_password": "AdminPassw0rd2!"}
             schema:
               type: object
               required:
@@ -2648,6 +2674,7 @@ components:
           type: string
           format: date-time
     kycStartRequest:
+      example: {"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"<base64-selfie>"}
       type: object
       required:
         - identifier_type
