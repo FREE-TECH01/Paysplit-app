@@ -83,17 +83,11 @@ func transferPayload(transfer *transfers.Transfer) map[string]any {
 		"failure_message":    transfer.FailureMessage,
 		"attempts":           transfer.Attempts,
 		"provider_reference": transfer.ProviderReference,
-		"created_at":         transfer.CreatedAt,
-		"updated_at":         transfer.UpdatedAt,
-	}
-	if transfer.NextAttemptAt != nil {
-		payload["next_attempt_at"] = *transfer.NextAttemptAt
-	}
-	if transfer.InitiatedAt != nil {
-		payload["initiated_at"] = *transfer.InitiatedAt
-	}
-	if transfer.SettledAt != nil {
-		payload["settled_at"] = *transfer.SettledAt
+		"created_at":         formatTimestamp(transfer.CreatedAt),
+		"updated_at":         formatTimestamp(transfer.UpdatedAt),
+		"initiated_at":       formatOptionalTimestamp(transfer.InitiatedAt),
+		"next_attempt_at":    formatOptionalTimestamp(transfer.NextAttemptAt),
+		"settled_at":         formatOptionalTimestamp(transfer.SettledAt),
 	}
 	return payload
 }

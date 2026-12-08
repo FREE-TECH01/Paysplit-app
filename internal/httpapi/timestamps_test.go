@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FREE-TECH01/Paysplit-app/internal/notifications"
+	"github.com/FREE-TECH01/Paysplit-app/internal/transfers"
 )
 
 // assertUTCTimestamp fails unless raw is an RFC 3339 timestamp carrying a UTC
@@ -213,4 +214,77 @@ func TestWalletTimestampsAreUTC(t *testing.T) {
 		t.Fatalf("decode cursor payload: %v", err)
 	}
 	assertUTCTimestamp(t, "GET /wallets/{id}/transactions", "cursor created_at", cursor.CreatedAt)
+}
+
+// TestTransferTimestampsAreUTC covers spec §16 on the Transfer surface: every
+// moment a User reads off their own Transfer -- when it was raised, when the
+// provider was asked, when the next attempt is due, and when it settled -- is
+// the one wire form the contract admits.
+func TestTransferTimestampsAreUTC(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.verifiedKYCAccess(t, "ada@example.com")
+	userID := userIDForEmail(t, s, "ada@example.com")
+	beneficiaryID := createBeneficiary(t, s, access)
+	transferID := seedTransfer(t, s, userID, beneficiaryID, "tr_utc", 250000, transfers.StatusFailed)
+
+	status, body := s.get(t, "/api/v1/transfers/"+transferID, access)
+	if status != http.StatusOK {
+		t.Fatalf("get transfer status = %d; body = %s", status, body)
+	}
+	assertEveryTransferTimestamp(t, "GET /transfers/{id}", decodeTransferPayload(t, body))
+
+	// A retry moves the Transfer back through the provider, so the moments it
+	// sets on the way are on the record too.
+	status, body = s.postKeyed(t, "/api/v1/transfers/"+transferID+"/retry", access, "key-transfer-utc")
+	if status != http.StatusAccepted {
+		t.Fatalf("retry status = %d, want 202; body = %s", status, body)
+	}
+	retried := decodeTransferPayload(t, body)
+	if retried["status"] != transfers.StatusSuccess && retried["status"] != transfers.StatusPending &&
+		retried["status"] != transfers.StatusProcessing {
+		t.Errorf("retried transfer status = %v, want a state the retry moves it into; body = %s",
+			retried["status"], body)
+	}
+	assertEveryTransferTimestamp(t, "POST /transfers/{id}/retry", retried)
+
+	// The retry has to have moved at least one of the moments under test, or
+	// this test would pass by never looking at a populated field.
+	moved := false
+	for _, field := range []string{"initiated_at", "next_attempt_at", "settled_at"} {
+		if value, ok := retried[field].(string); ok && value != "" {
+			moved = true
+		}
+	}
+	if !moved {
+		t.Errorf("the retried transfer records no provider moment at all; body = %s", body)
+	}
+}
+
+// assertEveryTransferTimestamp holds every timestamp the payload emits to the
+// one wire form spec §16 admits. A field the Transfer has not reached is null
+// and is not a moment, so only the populated ones are checked.
+func assertEveryTransferTimestamp(t *testing.T, endpoint string, transfer map[string]any) {
+	t.Helper()
+	for _, field := range []string{"created_at", "updated_at", "initiated_at", "next_attempt_at", "settled_at"} {
+		value, present := transfer[field].(string)
+		if !present || value == "" {
+			continue
+		}
+		assertUTCTimestamp(t, endpoint, field, value)
+	}
+}
+
+// decodeTransferPayload reads the transfer object out of an envelope.
+func decodeTransferPayload(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	var envelope struct {
+		Transfer map[string]any `json:"transfer"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode transfer from %s: %v", body, err)
+	}
+	if envelope.Transfer == nil {
+		t.Fatalf("response carries no transfer; body = %s", body)
+	}
+	return envelope.Transfer
 }
