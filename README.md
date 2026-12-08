@@ -3,13 +3,49 @@
 PaySplit routes confirmed salary payments from a User's dedicated Salary
 Account into Wallets and Beneficiaries according to the User's Split Rules.
 
-This repository contains a **walking skeleton** with production safety checks,
-PostgreSQL and migrations, the HTTP router and error envelope, health/readiness
-endpoints, request IDs, structured JSON logs, and the
-`VerificationProvider` / `PaymentProvider` ports with deterministic fake
-adapters. Domain features land in later slices.
+The delivered system is a single Go service: a versioned HTTP API under
+`/api/v1`, a PostgreSQL schema managed by embedded migrations, a background
+worker woken by an external cron, real Dojah and Paystack adapters alongside
+deterministic fakes for tests, and a KYC, Salary Account, Wallet, Beneficiary,
+Split Rule, Split Execution, Transfer, Ledger, history, and notification
+surface. Production safety checks (secret strength, TLS, fake-provider refusal)
+gate startup.
 
 The implementation is governed by `GLOSSARY.md` and the ADRs in `docs/adr/`.
+
+## API surface
+
+Every client endpoint lives under the `/api/v1` base path. Liveness, readiness,
+and the documentation surface sit at the server root instead, because they are
+deployment concerns rather than part of the versioned contract.
+
+| Area | Endpoints |
+|---|---|
+| Operations (root) | `GET /healthz`, `GET /readyz`, `GET /docs`, `GET /openapi.yaml` |
+| Auth | `POST /api/v1/auth/register`, `/verify-email`, `/resend-verification`, `/login`, `/refresh`, `/forgot-password`, `/reset-password`, `/logout`, `/password` |
+| Current user | `GET /api/v1/me`, `PATCH /api/v1/me`, `POST /api/v1/me/export` |
+| KYC | `POST /api/v1/kyc/start`, `/verify`, `/retry`, `GET /api/v1/kyc/status` |
+| Salary Account | `GET /api/v1/salary-account`, `POST /api/v1/salary-account/provision`, `PATCH /api/v1/salary-account/expected-date`, `GET /api/v1/salary-account/balance` |
+| Beneficiaries | `GET`/`POST /api/v1/beneficiaries`, `POST /api/v1/beneficiaries/lookup`, `GET`/`PATCH`/`DELETE /api/v1/beneficiaries/{id}` |
+| Wallets | `GET`/`POST /api/v1/wallets`, `GET`/`PATCH`/`DELETE /api/v1/wallets/{id}`, `GET /api/v1/wallets/{id}/transactions`, `POST /api/v1/wallets/{id}/return` |
+| Split Rules | `GET`/`POST /api/v1/split-rules`, `GET`/`PATCH`/`DELETE /api/v1/split-rules/{id}`, `POST /api/v1/split-rules/{id}/activate`, `/pause`, `/resume` |
+| Split Execution | `POST /api/v1/splits/run-now` (Run Now) |
+| Transfers | `GET /api/v1/transfers/{id}`, `POST /api/v1/transfers/{id}/retry` |
+| History | `GET /api/v1/transactions`, `GET /api/v1/transactions/{id}`, `GET /api/v1/transactions/{id}/receipt`, `GET /api/v1/statements` |
+| Notifications | `GET /api/v1/notifications`, `POST /api/v1/notifications/{id}/read`, `GET`/`PATCH /api/v1/notification-preferences` |
+| Admin | `POST /api/v1/admin/auth/login`, `GET`/`PATCH /api/v1/admin/me`, `POST /api/v1/admin/me/password`, `GET /api/v1/admin/users`, `GET /api/v1/admin/users/{id}`, `GET /api/v1/admin/salary-transactions`, `GET`/`POST /api/v1/admin/pay-ins`, `GET /api/v1/admin/pay-ins/{id}`, `POST /api/v1/admin/pay-ins/{id}/simulate-credit` |
+| Webhooks | `POST /api/v1/webhooks/paystack`, `POST /api/v1/webhooks/dojah` |
+| Internal | `POST /api/v1/internal/tick` — mounted only when `INTERNAL_CREDENTIAL` is set and a job runner exists |
+
+That is 57 paths and 70 operations. `internal/httpapi/contract_test.go` fails if
+a route registered on the router is missing from `openapi.yaml`, or if the spec
+declares a path the router does not serve, so this table and the spec cannot
+drift apart silently.
+
+Conditional mounts worth knowing about: the two webhook routes only exist when
+their provider's callback secret is configured, and `POST /api/v1/internal/tick`
+only exists when `INTERNAL_CREDENTIAL` is set. Calling an unmounted route returns
+the standard `not_found` envelope, not an HTML 404.
 
 ## Requirements
 
@@ -114,9 +150,41 @@ leaving the browser.
 - **OpenAPI spec**: `GET /openapi.yaml` — returns the YAML 3.0 specification.
 - **Swagger UI**: `GET /docs` — interactive API documentation powered by
   Swagger UI 5.20.0, loading the spec from `/openapi.yaml`.
-- **Postman collection**: can be generated from `/openapi.yaml` using the
-  [Postman Importer](https://www.postman.com/downloads/postman-cli/).
-- **Curl examples**: derivable from the OpenAPI spec for every endpoint.
+- **Postman collection**: `postman/paysplit.postman_collection.json`, committed
+  and generated from `openapi.yaml`. See below.
+
+### Postman collection
+
+`postman/paysplit.postman_collection.json` covers all 70 documented operations,
+one request each, grouped by path. Every request that takes a body carries the
+example from the spec, so importing the collection and pressing Send against a
+running server works without hand-editing payloads. The collection declares
+`baseUrl` (`http://localhost:8080`) and `baseUrl1`
+(`https://paysplit-api.onrender.com`) variables, matching the spec's two servers.
+
+It is generated by [`openapi-to-postmanv2`](https://www.npmjs.com/package/openapi-to-postmanv2)
+and regenerated with:
+
+```sh
+npx --yes openapi-to-postmanv2@6.4.6 \
+  -s openapi.yaml \
+  -o postman/paysplit.postman_collection.json \
+  -c postman/generator-options.json \
+  -p
+```
+
+`postman/generator-options.json` holds the converter options and currently
+contains only `{"parametersResolution": "Example"}`. That option is load-bearing:
+without it the converter fakes request bodies from the schema and emits
+`<string>` / `<integer>` placeholders instead of the spec's `example:` values.
+
+Two honest caveats about regeneration. It is reproducible in content but not
+byte-identical: the converter mints fresh UUIDs for the collection, folders, and
+each request on every run, and response example bodies plus faked query
+parameter defaults (for example the `limit` on list endpoints) come from the
+converter's schema fuzzer rather than from the spec, so those values change
+between runs. Request bodies are driven by the spec's `example:` blocks and are
+stable. Commit the regenerated file and let the UUID churn ride.
 
 ## Demo script
 
@@ -155,10 +223,36 @@ Every error response uses this shape:
 }
 ```
 
-`details` is always an object. The `request_id` matches `X-Request-ID`. Stable
-codes currently emitted by the skeleton are `not_found`, `method_not_allowed`,
-`internal_error`, and `service_unavailable`; later slices add the domain codes
-listed in the spec.
+`details` is always an object. The `request_id` matches `X-Request-ID`.
+
+### Error codes
+
+Clients switch on `error.code`, so these strings are part of the contract and
+must not change. All of them are declared in
+`internal/httpapi/errors.go`; if you add a constructor there, add a row here.
+
+| Code | HTTP status | Raised when |
+|---|---|---|
+| `validation_error` | 422 | A request field fails validation. |
+| `bad_request` | 400 | The request is malformed before it can be parsed. |
+| `unauthorized` | 401 | Missing, expired, or invalid credentials. |
+| `forbidden` | 403 | Authenticated but not allowed — for example a User token on an `/admin` route. |
+| `not_found` | 404 | No such resource, or a conditionally mounted route that is not mounted. |
+| `method_not_allowed` | 405 | The path exists but not for this method. |
+| `conflict` | 409 | A generic write conflict. |
+| `internal_error` | 500 | Anything untyped. `WriteError` maps every unrecognised error to this code and logs the cause; the cause never reaches the response. |
+| `service_unavailable` | 503 | A dependency is down. Readiness returns this when PostgreSQL cannot be pinged, with `details.postgres`. |
+| `provider_unavailable` | 503 | A Dojah or Paystack timeout or 5xx. Retryable once the provider recovers. |
+| `rate_limited` | 429 | Auth-shaped endpoints exceeded their rate window. |
+| `idempotency_conflict` | 409 | An `Idempotency-Key` was reused with a different request body. |
+| `destination_in_use` | 409 | Deleting a Destination a non-deleted Split Rule still targets. |
+| `insufficient_funds` | 422 | A movement larger than the derived balance. |
+| `over_allocated` | 422 | Activating Split Rules whose percentages would sum above 100%. |
+| `no_available_funds` | 409 | Run Now against a User with no Remaining Salary and no rule left to allocate. Clients should show an empty state, not an error. |
+| `rule_exists` | 409 | A second non-deleted Split Rule already targets one Destination. |
+
+`no_available_funds`, `over_allocated`, and `insufficient_funds` are 409 or 422
+rather than 400 because they are state conflicts, not malformed input.
 
 ## Request IDs and logs
 
@@ -191,13 +285,10 @@ exercise failure, retry, and webhook paths without introducing another seam.
 
 There is one admin account and no admin self-signup. Set `ADMIN_EMAIL` and
 `ADMIN_PASSWORD`; the service creates the account (or promotes the account with
-that email) at startup. `POST /admin/auth/login` issues an admin-scoped token.
-A User token is rejected on `/admin` routes, and an admin token is rejected on
-User routes.
+that email) at startup. `POST /api/v1/admin/auth/login` issues an admin-scoped
+token. A User token is rejected on `/admin` routes, and an admin token is
+rejected on User routes.
 
-Admin endpoints: `GET/PATCH /admin/me`, `POST /admin/me/password`,
-`GET /admin/users`, `GET /admin/users/{id}`, `GET /admin/salary-transactions`,
-`POST /admin/pay-ins`, `GET /admin/pay-ins`, and `GET /admin/pay-ins/{id}`.
 Every authenticated admin action is written to `audit_logs` with the actor,
 action, resource, redacted diff, IP, user agent, and request ID. Request bodies
 are never stored.
@@ -317,8 +408,11 @@ Stripe Identity, Persona, Didit, or Sumsub for international jurisdictions.
 existing handler signatures and validated against the PRD spec. Swagger UI served
 at `/docs`, served by the API itself: `openapi.yaml` and the Swagger UI page are
 embedded into the binary at build time, so the container image serves them with
-no external file server. Postman collection derivable via the Postman
-Importer.
+no external file server. A contract drift test in `internal/httpapi` compares
+the spec against the routes the router actually registers, so the spec cannot
+quietly fall behind the code. The Postman collection is a build-time artefact
+generated by `openapi-to-postmanv2` and committed rather than served, because
+it is a client-side convenience, not part of the runtime surface.
 
 **Deployment**: Render (free tier) for the API + worker combined into one
 service. Neon PostgreSQL for the database. Chosen for zero-config free tier,
