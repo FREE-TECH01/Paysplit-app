@@ -15,6 +15,13 @@ import (
 
 // DojahSignatureHeader carries the keyed digest PaySplit checks on a Dojah
 // callback.
+//
+// This is a PAYsplit-defined scheme, NOT one Dojah publishes: Dojah documents
+// no webhook signature at all, so a real Dojah integration sends nothing here
+// and every callback is refused until it is configured to send this header.
+// PaySplit defines the check rather than comparing a plaintext shared token,
+// which anyone who read one delivery could replay. See README, "Webhook
+// secrets".
 const DojahSignatureHeader = "X-Dojah-Signature"
 
 // DojahRequestIDHeader is how Dojah names the attempt it just recorded. The
@@ -23,6 +30,20 @@ const DojahSignatureHeader = "X-Dojah-Signature"
 const DojahRequestIDHeader = "requestid"
 
 // DefaultDojahBaseURL is the Dojah sandbox the v1 adapter is written against.
+//
+// UNVERIFIED. This host has never been resolved or called against a live Dojah
+// API, and no sandbox credentials were available to check it. It may be a
+// misspelling of Dojah's real host; it is deliberately left as written rather
+// than replaced with a plausible guess, because a wrong-but-plausible hostname
+// fails as a confusing connection error while an obviously unverified one is a
+// signal.
+//
+// If it is wrong, the symptom on the first real run is that every Dojah call
+// fails with a DNS "no such host" error from net/http (and the sandbox smoke
+// suite reports the same), before any request reaches Dojah.
+//
+// Confirm the host against Dojah's own documentation before the first real
+// run, or point DOJAH_BASE_URL at the correct endpoint.
 const DefaultDojahBaseURL = "https://sandbox.dohah.com"
 
 // Dojah is the identity-verification adapter (spec section 5): a combined
@@ -137,9 +158,22 @@ func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.Verificatio
 // ParseWebhook verifies the callback signature and decodes the result. An
 // unverified callback is refused before its body is trusted, so a forged event
 // can never move a Verification Status.
+//
+// The signature is the PaySplit-defined scheme named by DojahSignatureHeader,
+// not one Dojah publishes, so a callback with no signature header is the
+// expected outcome of an unconfigured webhook rather than an attack. It is
+// refused like any other, and the refusal says so.
 func (d *Dojah) ParseWebhook(_ context.Context, headers http.Header, body []byte) (provider.VerificationEvent, error) {
-	if !matchesSignature(dojahDigest(d.webhookSecret, body), headers.Get(DojahSignatureHeader)) {
-		return provider.VerificationEvent{}, provider.ErrInvalidWebhookSignature
+	published := headers.Get(DojahSignatureHeader)
+	if published == "" {
+		return provider.VerificationEvent{}, fmt.Errorf(
+			"providers: dojah callback carries no %s header; that signature scheme is defined by PaySplit, not published by Dojah, so a real Dojah webhook must be configured to send it or every delivery is refused: %w",
+			DojahSignatureHeader, provider.ErrInvalidWebhookSignature)
+	}
+	if !matchesSignature(dojahDigest(d.webhookSecret, body), published) {
+		return provider.VerificationEvent{}, fmt.Errorf(
+			"providers: dojah callback %s does not match the digest keyed with the configured webhook secret: %w",
+			DojahSignatureHeader, provider.ErrInvalidWebhookSignature)
 	}
 
 	var payload struct {
