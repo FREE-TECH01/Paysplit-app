@@ -85,7 +85,7 @@ Configuration comes only from environment variables. See `.env.example`.
 | `EMAIL_PROVIDER` | `fake` | `fake` or `resend`. Resend needs `RESEND_API_KEY` and `EMAIL_FROM`. |
 | `DOJAH_APP_ID` | _(unset)_ | Dojah application id; required when `VERIFICATION_PROVIDER=dojah`. |
 | `DOJAH_APP_KEY` | _(unset)_ | Dojah application key; required when `VERIFICATION_PROVIDER=dojah`. |
-| `DOJAH_BASE_URL` | Dojah sandbox | Overrides the Dojah endpoint. |
+| `DOJAH_BASE_URL` | `https://sandbox.dohah.com`, **unverified** | Overrides the Dojah endpoint. The built-in default has never been checked against a live Dojah API — see [Sandbox smoke suite](#sandbox-smoke-suite). |
 | `PAYSTACK_SECRET_KEY` | _(unset)_ | Paystack secret key; required when `PAYMENT_PROVIDER=paystack`. |
 | `PAYSTACK_BASE_URL` | Paystack API | Overrides the Paystack endpoint. |
 | `RESEND_API_KEY` | _(unset)_ | Resend API key; required when `EMAIL_PROVIDER=resend`. |
@@ -339,6 +339,34 @@ code receives only the interfaces. The deterministic fakes in
 `internal/provider/fake` can queue results and errors, so later HTTP tests can
 exercise failure, retry, and webhook paths without introducing another seam.
 
+## Webhook secrets
+
+Both webhook routes refuse a callback whose signature does not verify, before
+the body is trusted. An empty secret leaves the route unmounted, so it can never
+accept an unsigned event.
+
+| Provider | Secret | Header | Scheme |
+|---|---|---|---|
+| Paystack | `PAYMENT_WEBHOOK_SECRET` | `x-paystack-signature` | HMAC-SHA512 over the raw body, published by Paystack |
+| Dojah | `VERIFICATION_WEBHOOK_SECRET` | `X-Dojah-Signature` | HMAC-SHA256 over the raw body, **defined by PaySplit** |
+
+### The Dojah signature is a PaySplit scheme, not Dojah's
+
+Dojah publishes **no** webhook signature scheme. `X-Dojah-Signature` is a
+keyed SHA-256 hex digest over the raw callback body, defined here so that a
+forged callback cannot move a Verification Status and so that the check is not
+a plaintext shared token that anyone who reads one delivery could replay.
+
+That means **a real Dojah integration will not verify out of the box**: Dojah
+sends no `X-Dojah-Signature` header, so every callback is refused with `401`
+until Dojah is configured to send one. There is no second scheme to fall back
+on — one scheme, deliberately. A rejected callback is logged at `warn` with
+`reason` naming the header that was expected and the fact that the scheme is
+PaySplit's, so the failure is diagnosable rather than silent.
+
+If your Dojah integration cannot be configured to send the header, the endpoint
+will reject its deliveries. That is the intended failure mode.
+
 ## Admin and Salary Pay-ins
 
 There is one admin account and no admin self-signup. Set `ADMIN_EMAIL` and
@@ -414,6 +442,17 @@ Account it provisions in the sandbox. Name a specific beneficiary instead with
 `SANDBOX_TRANSFER_ACCOUNT_NAME`. `DOJAH_BASE_URL`, `PAYSTACK_BASE_URL`, and
 `PAYMENT_WEBHOOK_SECRET` are read as elsewhere in the configuration.
 
+**The Dojah base URL default is unverified.** `DefaultDojahBaseURL` in
+`internal/providers/dojah.go` is `https://sandbox.dohah.com`. It has never been
+resolved or called against a live Dojah API, and no sandbox credentials were
+available to confirm it, so it may be a misspelling of Dojah's real host. It is
+left as written rather than replaced with a plausible guess: a wrong-but-
+plausible hostname fails as a confusing connection error, while an obviously
+unverified one is a signal. If it is wrong the symptom is a DNS "no such host"
+error on every Dojah call, before any request reaches Dojah. Confirm the host
+against Dojah's own documentation, or set `DOJAH_BASE_URL` to the correct
+endpoint, before the first real run.
+
 The suite refuses a `sk_live_` secret key rather than skipping on it: it
 initiates real transfers, so a live key is a misconfiguration, not an absence.
 Nothing sensitive is committed — every value comes from the environment.
@@ -433,6 +472,36 @@ SQL files live in `migrations/` and are embedded in the binary by
 migrations/000002_description.up.sql
 migrations/000002_description.down.sql
 ```
+
+Files in `migrations/` are embedded by `//go:embed *.sql`, so a `.sql` file
+placed there is treated as a migration. Operational SQL that is not a migration
+belongs in `scripts/`.
+
+### Migration 000019 and duplicate funded Allocations
+
+`000019_run_now_double_allocation_backstop` adds
+`split_allocations_one_funding_idx`, a unique index over
+`(split_rule_id, salary_payment_id)` restricted to funded Allocations. It is a
+plain `CREATE UNIQUE INDEX`, not `CONCURRENTLY`, because golang-migrate runs
+each migration inside a transaction and `CONCURRENTLY` cannot run in one.
+
+That matters if an environment **already holds two funded Allocations for one
+(Split Rule, Salary Payment) pair** — two Run Now calls that both got past the
+advisory lock. Such an environment fails the migration and the deploy is stuck
+until the duplicates are resolved. The migration checks for that before building
+the index and fails with a message naming every offending pair, its fundings,
+and the Allocation IDs, rather than failing obscurely on a unique violation.
+
+Resolving a double funding is a human decision — both Allocations may have moved
+real money — so nothing here deletes rows automatically. To list the conflicts:
+
+```sh
+psql "$DATABASE_URL" -f scripts/duplicate-funded-allocations.sql
+```
+
+The script is read-only. Once the pairs are resolved by hand, re-run the
+migration; `SELECT split_allocations_assert_single_funding();` re-runs the same
+check on its own.
 
 ## Container
 
