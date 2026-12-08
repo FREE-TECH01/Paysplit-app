@@ -31,6 +31,7 @@ var schedules = []schedule{
 	{kind: KindOutboxDispatch, window: every(time.Minute)},
 	{kind: KindTransferReconcile, window: every(5 * time.Minute)},
 	{kind: KindDVAReconcile, window: every(15 * time.Minute)},
+	{kind: KindLedgerReconcile, window: daily},
 	{kind: KindSalaryProvisionRetry, window: every(time.Hour)},
 	{kind: KindPaydayReminder, window: dailyAt(paydayReminderHour)},
 	{kind: KindMonthlySummary, window: monthlySummaryWindow},
@@ -77,9 +78,14 @@ func daily(now time.Time) (string, bool) {
 	return now.In(lagos).Format("2006-01-02"), true
 }
 
-// monthlySummaryWindow summarizes the previous local month. The key names that
-// month, so the summary is sent once per month even if a tick runs later in
-// the month after the first was missed.
+// monthlySummaryWindow summarizes the previous local month and is due only on
+// the 1st of the month in Africa/Lagos (spec §15), so a tick that runs on the
+// 2nd or later does not fire it. The key names the month being summarized, so
+// the summary is sent once per month.
 func monthlySummaryWindow(now time.Time) (string, bool) {
-	return now.In(lagos).AddDate(0, -1, 0).Format("2006-01"), true
+	local := now.In(lagos)
+	if local.Day() != 1 {
+		return "", false
+	}
+	return local.AddDate(0, -1, 0).Format("2006-01"), true
 }
