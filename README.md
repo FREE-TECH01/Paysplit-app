@@ -188,25 +188,83 @@ stable. Commit the regenerated file and let the UUID churn ride.
 
 ## Demo script
 
-A 3-5 minute demo script is available at `demo.sh` that walks through the
-key end-to-end flows:
+`demo.sh` is a 3-5 minute walkthrough of the end-to-end flows against a
+locally started server:
 
-- User registration and login
-- KYC verification start and status check
-- Salary account provisioning
-- Beneficiary and split rule creation
-- Run Now split execution
-- Transaction history and receipt retrieval
+- User registration, email verification, and login
+- KYC verification, which provisions the Salary Account
+- Salary Account details
+- Beneficiary creation
 - Admin: Salary Pay-in creation and test-mode credit simulation
+- Split Rule creation and activation, then Run Now split execution
+- The beneficiary Transfer that the execution creates
+- Transaction history and receipt retrieval
+
+Start the server with the fake providers, a payment webhook secret, and an
+admin account, then run the script against it:
 
 ```sh
-APP_ENV=development go run ./cmd/api &
-./demo.sh
+APP_ENV=development \
+PAYMENT_PROVIDER=fake VERIFICATION_PROVIDER=fake EMAIL_PROVIDER=fake \
+PAYMENT_WEBHOOK_SECRET=demo-payment-webhook-secret \
+ADMIN_EMAIL=admin@paysplit.test ADMIN_PASSWORD=AdminPass12345 \
+DATABASE_URL='postgres://postgres:postgres@localhost:5432/paysplit?sslmode=disable' \
+go run ./cmd/api &
+
+ADMIN_EMAIL=admin@paysplit.test ADMIN_PASSWORD=AdminPass12345 ./demo.sh
 ```
 
-The demo uses fake providers by default. Set real sandbox credentials
-(`PAYMENT_WEBHOOK_SECRET`, `VERIFICATION_WEBHOOK_SECRET`) for a live
-integration demo.
+Both `ADMIN_EMAIL` and `ADMIN_PASSWORD` are required by the script: the Salary
+Pay-in is an admin action and there is no admin self-signup.
+
+`PAYMENT_WEBHOOK_SECRET` is required because the test-only credit simulation
+signs its `charge.success` event and pushes it through the real webhook
+handler; without it
+`POST /api/v1/admin/pay-ins/{id}/simulate-credit` answers `409`. That
+endpoint is also unavailable under `PAYMENT_PROVIDER=paystack`, because the
+Paystack adapter cannot sign an outbound event — there is no live path for the
+credit step, so the demo runs on fake providers. Real sandbox credentials are
+for the [sandbox smoke suite](#sandbox-smoke-suite), not for this script.
+
+The script needs `psql` and `python3`. It reads the email verification token
+from the transactional `outbox`: with `EMAIL_PROVIDER=fake` the message is only
+ever written to the database, and no endpoint returns the token.
+
+Overrides: `BASE_URL` (default `http://localhost:8080`), `API_URL`,
+`DATABASE_URL`, `PAY_IN_MINOR`, `RULE_FIXED_MINOR`, `TRANSFER_TIMEOUT`, and
+`CHECK_SEED`. The script registers a fresh user on every run, so it is safe to
+re-run.
+
+## Seed data
+
+`seed.sql` creates three demo accounts that can log in immediately. Apply it
+after the migrations have run — the server applies them on startup:
+
+```sh
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/paysplit?sslmode=disable'
+psql "$DATABASE_URL" -f seed.sql
+```
+
+| Email | Password |
+|---|---|
+| `ada@paysplit.test` | `DemoPass12345` |
+| `bob@paysplit.test` | `DemoPass12345` |
+| `carol@paysplit.test` | `DemoPass12345` |
+
+These are local development credentials for a database running fake providers.
+They are not secrets and must not be used against a real environment.
+
+The script is idempotent and converges on the email address, so re-running it
+adopts an existing account rather than failing. Its password hashes are real
+Argon2id digests produced by `auth.HashPassword`, verified with
+`auth.VerifyPassword`.
+
+It seeds accounts only. Beneficiaries, Salary Accounts, and Salary Payments are
+created through the API, because none of them can be written correctly from
+portable SQL: a beneficiary account number is AES-256-GCM ciphertext sealed
+under `ENCRYPTION_KEY`, a Salary Account is issued by the provider during KYC
+approval, and a Salary Payment must be written together with its balanced
+Ledger postings.
 
 ## Error envelope
 
