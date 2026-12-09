@@ -4,29 +4,31 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PaySplit API Docs</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.20.0/swagger-ui.min.css" />
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.20.0/swagger-ui.css" />
   <style>
     .swagger-ui .topbar { display: none }
-    .swagger-ui .info .title { display:none }
+    .swagger-ui .info .title { display: none }
     .swagger-ui .logo { width: 120px; height: auto }
   </style>
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5.20.0/swagger-ui-bundle.min.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.20.0/swagger-ui-bundle.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.20.0/swagger-ui-standalone-preset.js"></script>
   <script>
-    const ui = SwaggerUIBundle({
-      url: "/openapi.yaml",
-      dom_id: "#swagger-ui",
-      deepLinking: true,
-      presets: [
-        SwaggerUIBundle.presets.apis,
-        SwaggerUIBundle.presets.downloadButton
-      ],
-      layout: "StandaloneLayout",
-      docExpansion: "list"
-    })
-    window.ui = ui
+    window.onload = function() {
+      window.ui = SwaggerUIBundle({
+        url: "/openapi.yaml",
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        presets: [
+          SwaggerUIBundle.presets.apis,
+          SwaggerUIStandalonePreset
+        ],
+        layout: "StandaloneLayout",
+        docExpansion: "list"
+      });
+    };
   </script>
 </body>
 </html>
