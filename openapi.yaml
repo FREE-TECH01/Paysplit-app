@@ -36,10 +36,12 @@ info:
     rate_limited, provider_unavailable, kyc_required.
 
 servers:
-  - url: http://localhost:8080/api/v1
-    description: Local development server
-  - url: https://api.paysplit.dev/api/v1
-    description: Production server (when deployed)
+  - url: /
+    description: Current host
+  - url: https://paysplit-app.onrender.com
+    description: Render production
+  - url: http://localhost:8080
+    description: Local development
 
 paths:
   /healthz:
