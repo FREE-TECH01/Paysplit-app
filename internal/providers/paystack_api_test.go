@@ -11,7 +11,7 @@ import (
 
 func TestPaystackProvisionASalaryAccount(t *testing.T) {
 	payment := paystackFixture(t, map[string]fixtureAnswer{
-		"/dedicated/assign": fixture(t, "paystack-dedicated-assign.json", http.StatusOK),
+		"/dedicated_account": fixture(t, "paystack-dedicated-assign.json", http.StatusOK),
 	})
 
 	account, err := payment.ProvisionSalaryAccount(context.Background(), provider.ProvisionRequest{

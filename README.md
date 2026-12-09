@@ -85,7 +85,7 @@ Configuration comes only from environment variables. See `.env.example`.
 | `EMAIL_PROVIDER` | `fake` | `fake` or `resend`. Resend needs `RESEND_API_KEY` and `EMAIL_FROM`. |
 | `DOJAH_APP_ID` | _(unset)_ | Dojah application id; required when `VERIFICATION_PROVIDER=dojah`. |
 | `DOJAH_APP_KEY` | _(unset)_ | Dojah application key; required when `VERIFICATION_PROVIDER=dojah`. |
-| `DOJAH_BASE_URL` | `https://sandbox.dohah.com`, **unverified** | Overrides the Dojah endpoint. The built-in default has never been checked against a live Dojah API — see [Sandbox smoke suite](#sandbox-smoke-suite). |
+| `DOJAH_BASE_URL` | `https://sandbox.dojah.io` | Overrides the Dojah endpoint. |
 | `PAYSTACK_SECRET_KEY` | _(unset)_ | Paystack secret key; required when `PAYMENT_PROVIDER=paystack`. |
 | `PAYSTACK_BASE_URL` | Paystack API | Overrides the Paystack endpoint. |
 | `RESEND_API_KEY` | _(unset)_ | Resend API key; required when `EMAIL_PROVIDER=resend`. |
@@ -442,16 +442,10 @@ Account it provisions in the sandbox. Name a specific beneficiary instead with
 `SANDBOX_TRANSFER_ACCOUNT_NAME`. `DOJAH_BASE_URL`, `PAYSTACK_BASE_URL`, and
 `PAYMENT_WEBHOOK_SECRET` are read as elsewhere in the configuration.
 
-**The Dojah base URL default is unverified.** `DefaultDojahBaseURL` in
-`internal/providers/dojah.go` is `https://sandbox.dohah.com`. It has never been
-resolved or called against a live Dojah API, and no sandbox credentials were
-available to confirm it, so it may be a misspelling of Dojah's real host. It is
-left as written rather than replaced with a plausible guess: a wrong-but-
-plausible hostname fails as a confusing connection error, while an obviously
-unverified one is a signal. If it is wrong the symptom is a DNS "no such host"
-error on every Dojah call, before any request reaches Dojah. Confirm the host
-against Dojah's own documentation, or set `DOJAH_BASE_URL` to the correct
-endpoint, before the first real run.
+**The Dojah base URL default is `https://sandbox.dojah.io`**, confirmed by the
+operator. The value originally committed (`https://sandbox.dohah.com`) was a
+misspelling that failed every call with a DNS "no such host" error; override
+with `DOJAH_BASE_URL` if Dojah moves the sandbox host.
 
 The suite refuses a `sk_live_` secret key rather than skipping on it: it
 initiates real transfers, so a live key is a misconfiguration, not an absence.

@@ -104,7 +104,7 @@ func (p *Paystack) ProvisionSalaryAccount(ctx context.Context, request provider.
 	}
 
 	var envelope paystackEnvelope
-	if _, err := p.call(ctx, http.MethodPost, "/dedicated/assign", payload, &envelope); err != nil {
+	if _, err := p.call(ctx, http.MethodPost, "/dedicated_account", payload, &envelope); err != nil {
 		return provider.SalaryAccount{}, err
 	}
 	var account paystackDedicatedAccount

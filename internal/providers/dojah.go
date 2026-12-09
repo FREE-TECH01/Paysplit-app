@@ -30,21 +30,10 @@ const DojahSignatureHeader = "X-Dojah-Signature"
 const DojahRequestIDHeader = "requestid"
 
 // DefaultDojahBaseURL is the Dojah sandbox the v1 adapter is written against.
-//
-// UNVERIFIED. This host has never been resolved or called against a live Dojah
-// API, and no sandbox credentials were available to check it. It may be a
-// misspelling of Dojah's real host; it is deliberately left as written rather
-// than replaced with a plausible guess, because a wrong-but-plausible hostname
-// fails as a confusing connection error while an obviously unverified one is a
-// signal.
-//
-// If it is wrong, the symptom on the first real run is that every Dojah call
-// fails with a DNS "no such host" error from net/http (and the sandbox smoke
-// suite reports the same), before any request reaches Dojah.
-//
-// Confirm the host against Dojah's own documentation before the first real
-// run, or point DOJAH_BASE_URL at the correct endpoint.
-const DefaultDojahBaseURL = "https://sandbox.dohah.com"
+// Confirmed by the operator: the correct host is sandbox.dojah.io. The value
+// previously committed here (sandbox.dohah.com) was a misspelling that would
+// have failed every call with a DNS "no such host" error.
+const DefaultDojahBaseURL = "https://sandbox.dojah.io"
 
 // Dojah is the identity-verification adapter (spec section 5): a combined
 // identity and liveness check on a BVN or NIN, with an asynchronous callback
