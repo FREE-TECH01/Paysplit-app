@@ -253,7 +253,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/UserSummary"
 
-  /api/v1/me:
     patch:
       summary: Update user profile
       operationId: patchMe
@@ -604,7 +603,7 @@ paths:
         "404":
           description: Wallet not found
         "409":
-          description: Cannot delete: non-zero balance or rules exist
+          description: "Cannot delete: non-zero balance or rules exist"
 
     delete:
       summary: Delete a Wallet
@@ -622,7 +621,7 @@ paths:
         "204":
           description: Wallet deleted
         "400":
-          description: Cannot delete: non-zero balance or rules exist
+          description: "Cannot delete: non-zero balance or rules exist"
         "404":
           description: Wallet not found
 
