@@ -1217,11 +1217,11 @@ components:
     VerifyEmailRequest:
       type: object
       required:
-        - code
+        - token
       properties:
-        code:
+        token:
           type: string
-          description: Email verification code
+          description: Email verification token
 
     ResendVerificationRequest:
       type: object
