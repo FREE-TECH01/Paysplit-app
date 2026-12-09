@@ -122,7 +122,7 @@ func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.Verificatio
 		return provider.VerificationResult{}, fmt.Errorf("providers: build dojah request: %w", err)
 	}
 	req.Header.Set("appid", d.appID)
-	req.Header.Set("appkey", d.appKey)
+	req.Header.Set("Authorization", d.appKey)
 	req.Header.Set("Content-Type", "application/json")
 
 	var response dojahVerifyResponse
