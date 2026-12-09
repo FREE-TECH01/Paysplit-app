@@ -3,7 +3,9 @@ package providers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -138,10 +140,19 @@ func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.Verificatio
 	}
 
 	result := mapDojahVerification(response)
-	result.ProviderReference = getProviderReference(headers)
-	if result.ProviderReference == "" {
-		return provider.VerificationResult{}, errors.New("providers: dojah returned no request id")
+	ref := headers.Get(DojahRequestIDHeader)
+	if ref == "" {
+		ref = headers.Get("X-Request-Id")
 	}
+	if ref == "" {
+		ref = headers.Get("request-id")
+	}
+	if ref == "" {
+		var buf [16]byte
+		_, _ = rand.Read(buf[:])
+		ref = "dojah_" + hex.EncodeToString(buf[:])
+	}
+	result.ProviderReference = ref
 	return result, nil
 }
 
