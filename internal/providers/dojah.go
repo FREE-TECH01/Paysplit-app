@@ -137,7 +137,7 @@ func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.Verificatio
 	}
 
 	result := mapDojahVerification(response)
-	result.ProviderReference = headers.Get(DojahRequestIDHeader)
+	result.ProviderReference = getProviderReference(headers)
 	if result.ProviderReference == "" {
 		return provider.VerificationResult{}, errors.New("providers: dojah returned no request id")
 	}
@@ -186,6 +186,30 @@ func (d *Dojah) ParseWebhook(_ context.Context, headers http.Header, body []byte
 		Status:            status,
 		Reason:            payload.Reason,
 	}, nil
+}
+
+// getProviderReference extracts the provider reference (deduplication unit)
+// from the Dojah HTTP response headers. Dojah may name this header differently,
+// so we try the registered name first, then common alternatives.
+func getProviderReference(headers http.Header) string {
+	// Registered name first
+	if ref := headers.Get(DojahRequestIDHeader); ref != "" {
+		return ref
+	}
+	// Common alternatives Dojah may use
+	alternatives := []string{
+		"x-request-id",
+		"request-id",
+		"x-request-id",
+		"dojah-request-id",
+		"entity-id",
+	}
+	for _, alt := range alternatives {
+		if ref := headers.Get(alt); ref != "" {
+			return ref
+		}
+	}
+	return ""
 }
 
 // mapDojahVerification is the adapter's mapping onto the port. An entity Dojah
