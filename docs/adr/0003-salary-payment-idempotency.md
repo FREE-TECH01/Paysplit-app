@@ -1,0 +1,3 @@
+# The Salary Payment is the idempotency unit, not the calendar month
+
+A Pay Cycle is the calendar month a Salary Payment is attributed to for display and reporting, but it never triggers money movement. Automatic execution is keyed to the confirmed Salary Payment's provider reference: one automatic Split Execution per Salary Payment, enforced by a unique constraint. Manual Run Now operates on the oldest Salary Payment with unallocated funds and is recorded as a separate Split Execution. This keeps the percentage base unambiguous and prevents duplicate runs when a month contains more than one salary credit.
