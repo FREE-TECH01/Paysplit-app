@@ -80,6 +80,11 @@ func (a *api) handleKYCStart(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, provider.ErrProviderUnavailable):
 			WriteError(w, r, a.logger, ProviderUnavailable("verification"))
 		default:
+			a.logger.Error("kyc start unexpected error",
+				"request_id", RequestIDFromContext(r.Context()),
+				"error_type", fmt.Sprintf("%T", err),
+				"error", err,
+			)
 			WriteError(w, r, a.logger, Internal(err))
 		}
 		return
