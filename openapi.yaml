@@ -1195,6 +1195,7 @@ components:
         - last_name
         - email
         - password
+        - confirm_password
       properties:
         first_name:
           type: string
@@ -1209,6 +1210,9 @@ components:
         password:
           type: string
           description: User's password
+        confirm_password:
+          type: string
+          description: Password confirmation
 
     VerifyEmailRequest:
       type: object
