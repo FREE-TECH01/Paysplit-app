@@ -121,19 +121,20 @@ func (d *Dojah) VerifyIdentity(ctx context.Context, request provider.Verificatio
 	if err != nil {
 		return provider.VerificationResult{}, fmt.Errorf("providers: build dojah request: %w", err)
 	}
-	req.Header.Set("appid", d.appID)
+	req.Header.Set("AppId", d.appID)
 	req.Header.Set("Authorization", d.appKey)
 	req.Header.Set("Content-Type", "application/json")
 
 	var response dojahVerifyResponse
 	status, headers, err := d.do(ctx, req, &response)
 	if err != nil {
-		return provider.VerificationResult{}, err
+		return provider.VerificationResult{}, fmt.Errorf("providers: dojah request failed: %w", err)
 	}
 	if status >= 400 {
-		// The body of a refusal can carry identity data, so only the status
-		// is surfaced.
-		return provider.VerificationResult{}, fmt.Errorf("providers: dojah rejected the verification: %d", status)
+		// Surface the exact status and any provider reference header so the
+		// operator can see Dojah's response without needing to capture logs.
+		ref := getProviderReference(headers)
+		return provider.VerificationResult{}, fmt.Errorf("providers: dojah returned status %d; request_id=%s", status, ref)
 	}
 
 	result := mapDojahVerification(response)
