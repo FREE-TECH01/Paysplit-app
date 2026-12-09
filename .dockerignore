@@ -9,3 +9,4 @@ docs
 !.env.example
 Dockerfile
 .dockerignore
+!docs/swagger-ui.html
