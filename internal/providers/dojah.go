@@ -71,7 +71,7 @@ func NewDojah(appID, appKey, baseURL, webhookSecret string) *Dojah {
 // names the identifier field after the identifier type.
 type dojahVerificationRequest struct {
 	identifierType string
-	Selfie         string `json:"selfie"`
+	Selfie         string `json:"selfie_image"`
 	Value          string `json:"-"`
 }
 
@@ -79,7 +79,7 @@ type dojahVerificationRequest struct {
 func (r dojahVerificationRequest) MarshalJSON() ([]byte, error) {
 	fields := map[string]any{
 		r.identifierType: r.Value,
-		"selfie":         r.Selfie,
+		"selfie_image":   r.Selfie,
 	}
 	return json.Marshal(fields)
 }
@@ -91,8 +91,8 @@ type dojahSelfie struct {
 }
 
 // dojahEntity represents the identity entity returned by Dojah's API,
-// at the top level for the real sandbox/live API, or nested under
-// "data.entity" for backwards compatibility.
+// at the top level for the real sandbox/live API (selfie_verification field),
+// or nested under "data.entity" for backwards compatibility (selfie field).
 type dojahEntity struct {
 	BVN            string       `json:"bvn"`
 	NIN            string       `json:"nin"`
@@ -102,7 +102,12 @@ type dojahEntity struct {
 	DateOfBirth    string       `json:"date_of_birth"`
 	PhoneNumber    string       `json:"phone_number"`
 	Image          string       `json:"image"`
-	Selfie         *dojahSelfie `json:"selfie"`
+	// Selfie match result from the real Dojah Sandbox/Live API:
+	// {"selfie_verification": {"match": true, "confidence_value": 97}}
+	Selfie *dojahSelfie `json:"selfie_verification"`
+	// LegacySelfie is kept for backwards compatibility with existing
+	// mock fixtures that use the "selfie" top-level key.
+	LegacySelfie *dojahSelfie `json:"selfie"`
 }
 
 // dojahVerifyResponse is the recorded shape of a Dojah verification answer.
@@ -267,12 +272,16 @@ func mapDojahVerification(response dojahVerifyResponse) provider.VerificationRes
 		entity.BVN != "" ||
 		entity.NIN != ""
 
-	// Match score: entity.selfie.confidence_value first, then data.verification.match_score.
+	// Match score: entity.selfie_verification.confidence_value first,
+// falling back to entity.selfie (legacy), then data.verification.match_score.
 	var matchScore int
 	selfieMatch := false
 	if entity.Selfie != nil {
 		selfieMatch = entity.Selfie.Match
 		matchScore = normalizeScore(entity.Selfie.ConfidenceValue)
+	} else if entity.LegacySelfie != nil {
+		selfieMatch = entity.LegacySelfie.Match
+		matchScore = normalizeScore(entity.LegacySelfie.ConfidenceValue)
 	} else if response.Data.Verification.MatchScore > 0 {
 		matchScore = normalizeScore(response.Data.Verification.MatchScore)
 	}
@@ -291,7 +300,11 @@ func mapDojahVerification(response dojahVerifyResponse) provider.VerificationRes
 		result.Status = provider.VerificationRejected
 		result.Reason = firstNonEmpty(response.Description, "identity could not be verified")
 	case entity.Selfie != nil && !entity.Selfie.Match && found:
-		// Identity found but selfie did not match the provided document.
+		// Identity found but selfie_verification did not match the provided document.
+		result.Status = provider.VerificationActionRequired
+		result.Reason = "selfie did not match identity"
+	case entity.LegacySelfie != nil && !entity.LegacySelfie.Match && found:
+		// Identity found but legacy selfie did not match the provided document.
 		result.Status = provider.VerificationActionRequired
 		result.Reason = "selfie did not match identity"
 	case found && (selfieMatch || matchScore > 0):
