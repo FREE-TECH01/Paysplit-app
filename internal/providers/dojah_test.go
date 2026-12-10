@@ -72,6 +72,58 @@ func TestDojahApprovesAIdentityTheProviderFound(t *testing.T) {
 	}
 }
 
+func TestDojahApprovesATopLevelEntityWithSelfieMatch(t *testing.T) {
+	verification := dojahFixture(t, http.StatusOK, "testdata/dojah-verify-found-with-selfie-match.json")
+
+	result, err := verification.VerifyIdentity(context.Background(), provider.VerificationRequest{
+		UserID:         "user-1",
+		Country:        "NG",
+		IdentifierType: provider.IdentifierBVN,
+		Identifier:     "22233344455",
+		SelfieBase64:   "aGVsbG8=",
+	})
+	if err != nil {
+		t.Fatalf("VerifyIdentity() error = %v", err)
+	}
+	if !result.IdentityFound {
+		t.Error("IdentityFound = false, want true for a resolvable Dojah entity with selfie match")
+	}
+	if result.Status != provider.VerificationApproved {
+		t.Errorf("Status = %q, want approved", result.Status)
+	}
+	// confidence_value 97 normalizes to 97 on the 0-100 scale.
+	if result.MatchScore != 97 {
+		t.Errorf("MatchScore = %d, want 97", result.MatchScore)
+	}
+	if result.ProviderReference == "" {
+		t.Error("ProviderReference is empty, want the Dojah request id")
+	}
+}
+
+func TestDojahActionRequiredWhenSelfieMismatch(t *testing.T) {
+	verification := dojahFixture(t, http.StatusOK, "testdata/dojah-verify-found-with-selfie-mismatch.json")
+
+	result, err := verification.VerifyIdentity(context.Background(), provider.VerificationRequest{
+		UserID:         "user-1",
+		Country:        "NG",
+		IdentifierType: provider.IdentifierBVN,
+		Identifier:     "22233344455",
+		SelfieBase64:   "aGVsbG8=",
+	})
+	if err != nil {
+		t.Fatalf("VerifyIdentity() error = %v", err)
+	}
+	if !result.IdentityFound {
+		t.Error("IdentityFound = false, want true even when selfie does not match")
+	}
+	if result.Status != provider.VerificationActionRequired {
+		t.Errorf("Status = %q, want action_required when selfie does not match", result.Status)
+	}
+	if result.Reason != "selfie did not match identity" {
+		t.Errorf("Reason = %q, want 'selfie did not match identity'", result.Reason)
+	}
+}
+
 func TestDojahReportsAnIdentityItCouldNotFind(t *testing.T) {
 	verification := dojahFixture(t, http.StatusOK, "testdata/dojah-verify-not-found.json")
 
@@ -88,5 +140,26 @@ func TestDojahReportsAnIdentityItCouldNotFind(t *testing.T) {
 	}
 	if result.Status != provider.VerificationActionRequired {
 		t.Errorf("Status = %q, want action_required for a malformed identifier", result.Status)
+	}
+}
+
+func TestDojahNotFoundWithTopLevelEntity(t *testing.T) {
+	verification := dojahFixture(t, http.StatusOK, "testdata/dojah-verify-not-found-top-level.json")
+
+	result, err := verification.VerifyIdentity(context.Background(), provider.VerificationRequest{
+		UserID:         "user-2",
+		Country:        "NG",
+		IdentifierType: provider.IdentifierBVN,
+		Identifier:     "99999999999",
+		SelfieBase64:   "",
+	})
+	if err != nil {
+		t.Fatalf("VerifyIdentity() error = %v", err)
+	}
+	if result.IdentityFound {
+		t.Error("IdentityFound = true, want false for a top-level entity with no identity data")
+	}
+	if result.Status != provider.VerificationActionRequired {
+		t.Errorf("Status = %q, want action_required for entity with no identity data", result.Status)
 	}
 }

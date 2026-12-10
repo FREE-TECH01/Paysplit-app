@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "description": "Verification Initiated",
+  "entity": {
+    "bvn": "22233344455",
+    "first_name": "ADA",
+    "last_name": "OKONKWO",
+    "selfie": {
+      "match": false,
+      "confidence_value": 15
+    }
+  }
+}

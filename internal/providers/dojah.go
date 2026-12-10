@@ -84,17 +84,39 @@ func (r dojahVerificationRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+// dojahSelfie represents the selfie match result in Dojah's response.
+type dojahSelfie struct {
+	Match    bool     `json:"match"`
+	ConfidenceValue float64 `json:"confidence_value"`
+}
+
+// dojahEntity represents the identity entity returned by Dojah's API,
+// at the top level for the real sandbox/live API, or nested under
+// "data.entity" for backwards compatibility.
+type dojahEntity struct {
+	BVN            string       `json:"bvn"`
+	NIN            string       `json:"nin"`
+	FirstName      string       `json:"first_name"`
+	LastName       string       `json:"last_name"`
+	MiddleName     string       `json:"middle_name"`
+	DateOfBirth    string       `json:"date_of_birth"`
+	PhoneNumber    string       `json:"phone_number"`
+	Image          string       `json:"image"`
+	Selfie         *dojahSelfie `json:"selfie"`
+}
+
 // dojahVerifyResponse is the recorded shape of a Dojah verification answer.
+// The real Dojah API returns `entity` at the top level; the older API shape
+// placed it under `data.entity`. This struct supports both via the Entity
+// field (top-level) and Data.Entity (backwards compatible).
 type dojahVerifyResponse struct {
-	Code        int    `json:"code"`
-	Description string `json:"description"`
-	Data        struct {
-		Entity struct {
-			BVN       string `json:"bvn"`
-			NIN       string `json:"nin"`
-			FirstName string `json:"first_name"`
-			LastName  string `json:"last_name"`
-		} `json:"entity"`
+	Code        int          `json:"code"`
+	Description string         `json:"description"`
+	// Top-level entity from the real Dojah sandbox/live API.
+	Entity *dojahEntity `json:"entity"`
+	// Backwards-compatible: entity nested under data.entity (old API shape).
+	Data struct {
+		Entity      *dojahEntity `json:"entity"`
 		Verification struct {
 			Status     string  `json:"status"`
 			MatchScore float64 `json:"match_score"`
@@ -229,16 +251,37 @@ func getProviderReference(headers http.Header) string {
 // terminal mismatch; anything the provider could not decide is retryable.
 // The match threshold is the KYC slice's decision, not the provider's, so a
 // found identity is reported approved with its score attached.
+//
+// The real Dojah API returns `entity` at the top level with a nested
+// `entity.selfie` containing match/confidence. The old API shape placed
+// `entity` under `data.entity`. This mapping handles both.
 func mapDojahVerification(response dojahVerifyResponse) provider.VerificationResult {
-	found := response.Data.Entity.FirstName != "" ||
-		response.Data.Entity.BVN != "" ||
-		response.Data.Entity.NIN != ""
+	// Prefer the top-level entity (real API), fall back to data.entity (old API).
+	entity := response.Entity
+	if entity == nil {
+		entity = response.Data.Entity
+	}
+
+	// Identity found: check top-level entity fields, falling back to data.entity.
+	found := entity.FirstName != "" ||
+		entity.BVN != "" ||
+		entity.NIN != ""
+
+	// Match score: entity.selfie.confidence_value first, then data.verification.match_score.
+	var matchScore int
+	selfieMatch := false
+	if entity.Selfie != nil {
+		selfieMatch = entity.Selfie.Match
+		matchScore = normalizeScore(entity.Selfie.ConfidenceValue)
+	} else if response.Data.Verification.MatchScore > 0 {
+		matchScore = normalizeScore(response.Data.Verification.MatchScore)
+	}
+
 	verdict := response.Data.Verification.Status
-	score := normalizeScore(response.Data.Verification.MatchScore)
 
 	result := provider.VerificationResult{
 		IdentityFound: found,
-		MatchScore:    score,
+		MatchScore:    matchScore,
 	}
 	switch {
 	case !found && response.Code != 0:
@@ -247,11 +290,15 @@ func mapDojahVerification(response dojahVerifyResponse) provider.VerificationRes
 	case verdict == "invalid":
 		result.Status = provider.VerificationRejected
 		result.Reason = firstNonEmpty(response.Description, "identity could not be verified")
+	case entity.Selfie != nil && !entity.Selfie.Match && found:
+		// Identity found but selfie did not match the provided document.
+		result.Status = provider.VerificationActionRequired
+		result.Reason = "selfie did not match identity"
+	case found && (selfieMatch || matchScore > 0):
+		result.Status = provider.VerificationApproved
 	case response.Data.Verification.Liveness == "failed":
 		result.Status = provider.VerificationActionRequired
 		result.Reason = "liveness check failed"
-	case found:
-		result.Status = provider.VerificationApproved
 	default:
 		result.Status = provider.VerificationActionRequired
 		result.Reason = firstNonEmpty(response.Description, "the provider could not decide")
