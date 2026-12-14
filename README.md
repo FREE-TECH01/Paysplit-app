@@ -107,6 +107,10 @@ The service refuses to start in `APP_ENV=production` when:
   development key.
 - a fake provider is selected without `ALLOW_FAKE_PROVIDERS=true`.
 - `DATABASE_URL` explicitly sets `sslmode=disable`.
+- `INTERNAL_CREDENTIAL` is unset: the background reconciliation worker and the
+  external cron at `POST /api/v1/internal/tick` are required in production so
+  Transfers stuck in `TRANSFERS_PAYABLE` are settled or failed rather than left
+  with money trapped.
 
 Secrets are never included in configuration logs. `Config.Redacted()` masks the
 database password and secret-like query parameters.

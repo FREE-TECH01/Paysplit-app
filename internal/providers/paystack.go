@@ -166,7 +166,7 @@ func (p *Paystack) ResolveAccount(ctx context.Context, request provider.ResolveA
 // itself carries the caller's stable reference, which is the idempotency unit
 // across retries.
 func (p *Paystack) InitiateTransfer(ctx context.Context, request provider.TransferRequest) (provider.TransferResult, error) {
-	recipient, err := p.recipientCode(ctx, request)
+	recipient, err := p.recipientCode(ctx, request, request.RecipientCode)
 	if err != nil {
 		return provider.TransferResult{}, err
 	}
@@ -189,7 +189,9 @@ func (p *Paystack) InitiateTransfer(ctx context.Context, request provider.Transf
 	if err != nil {
 		return provider.TransferResult{}, err
 	}
-	return normalizeTransfer(request.Reference, transfer), nil
+	result := normalizeTransfer(request.Reference, transfer)
+	result.RecipientCode = recipient
+	return result, nil
 }
 
 // LookupTransfer reads the provider's own view of a reference. A reference the
@@ -320,10 +322,15 @@ func eventTime(paidAt, createdAt string, fallbackEpoch int64) time.Time {
 	return time.Time{}
 }
 
-// recipientCode returns the transfer recipient Paystack pays. Paystack keys a
-// recipient on the account and bank, so re-creating one per attempt would file
-// a second provider record for the same Beneficiary.
-func (p *Paystack) recipientCode(ctx context.Context, request provider.TransferRequest) (string, error) {
+// recipientCode returns the transfer recipient Paystack pays. When a cached
+// code is supplied (from the Beneficiary row) it is reused; otherwise a new
+// recipient is created. Paystack keys a recipient on the account and bank, so
+// re-creating one per attempt would file a second provider record for the same
+// Beneficiary.
+func (p *Paystack) recipientCode(ctx context.Context, request provider.TransferRequest, cachedCode string) (string, error) {
+	if cachedCode != "" {
+		return cachedCode, nil
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":           "bank",
 		"name":           request.AccountName,

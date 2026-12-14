@@ -429,8 +429,10 @@ func (s *Store) RecordAudit(ctx context.Context, entry AuditEntry) error {
 }
 
 // EnsureSeeded creates the single admin account from configuration, or sets an
-// existing account with that email to the admin role. There is no admin
-// self-signup endpoint (spec §14).
+// existing account with that email to the admin role. The password hash is only
+// written on insert: a later restart with ADMIN_PASSWORD set never overwrites an
+// admin password changed through the API. There is no admin self-signup
+// endpoint (spec §14).
 func EnsureSeeded(ctx context.Context, pool *pgxpool.Pool, email, password string) (bool, error) {
 	email = auth.NormalizeEmail(email)
 	if email == "" || password == "" {
@@ -454,7 +456,7 @@ func EnsureSeeded(ctx context.Context, pool *pgxpool.Pool, email, password strin
 		`INSERT INTO users (id, first_name, last_name, email, password_hash, role, email_verified_at)
 		 VALUES ($1, 'PaySplit', 'Admin', $2, $3, $4, now())
 		 ON CONFLICT (email) DO UPDATE SET
-		   role = EXCLUDED.role, password_hash = EXCLUDED.password_hash, updated_at = now()`,
+		   role = EXCLUDED.role, updated_at = now()`,
 		userID, email, hash, auth.RoleAdmin)
 	if err != nil {
 		return false, fmt.Errorf("admin: seed admin: %w", err)

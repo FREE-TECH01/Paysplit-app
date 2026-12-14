@@ -46,12 +46,20 @@ type kycStartRequest struct {
 	SelfieBase64   string `json:"selfie_base64"`
 }
 
-func kycStatePayload(state *kyc.State) map[string]any {
-	return map[string]any{
+func kycStatePayload(state *kyc.State, salaryFailureReason string) map[string]any {
+	payload := map[string]any{
 		"status":         state.Status,
 		"failure_reason": state.FailureReason,
 		"attempts":       state.Attempts,
 	}
+	if salaryFailureReason != "" {
+		// A Salary Account provisioned on KYC approval failed: the status
+		// exposes it so the user knows the account is not ready and can retry
+		// from /salary-account/provision.
+		payload["salary_account_provisioning_failed"] = true
+		payload["salary_account_failure_reason"] = salaryFailureReason
+	}
+	return payload
 }
 
 func (a *api) handleKYCStart(w http.ResponseWriter, r *http.Request) {
@@ -89,11 +97,20 @@ func (a *api) handleKYCStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state)})
+	// Approval unlocks the Salary Account: provision it eagerly. If provisioning
+	// fails, surface it so the user knows the account is not ready and can retry
+	// from /salary-account/provision instead of being left with a silent failure.
+	if state.Status == string(provider.VerificationApproved) {
+		if err := a.ensureSalaryAccount(r.Context(), authCtx.user); err != nil {
+			a.logger.Warn("salary account provisioning failed after approval",
+				"request_id", RequestIDFromContext(r.Context()),
+				"error_type", fmt.Sprintf("%T", err))
+			WriteError(w, r, a.logger, ProviderUnavailable("payment"))
+			return
+		}
+	}
 
-	// Approval unlocks the Salary Account, so provision it as soon as the user is
-	// eligible rather than waiting for a request that needs it.
-	a.ensureSalaryAccount(r.Context(), authCtx.user)
+	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state, "")})
 }
 
 func (a *api) handleKYCStatus(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +124,16 @@ func (a *api) handleKYCStatus(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state)})
+	// A Salary Account provisioned on KYC approval may have failed: expose it so
+	// the user can see the account is not ready and retry provisioning.
+	salaryFailureReason := ""
+	if a.salary != nil {
+		if account, err := a.salary.Get(r.Context(), authCtx.user.ID); err == nil &&
+			account.Status == string(provider.SalaryAccountFailed) {
+			salaryFailureReason = account.FailureReason
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state, salaryFailureReason)})
 }
 
 func (a *api) handleDojahWebhook(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +179,7 @@ func (a *api) handleDojahWebhook(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, a.logger, Internal(err))
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state)})
+	WriteJSON(w, http.StatusOK, map[string]any{"kyc": kycStatePayload(state, "")})
 }
 
 // requireVerified refuses restricted actions for unverified callers with

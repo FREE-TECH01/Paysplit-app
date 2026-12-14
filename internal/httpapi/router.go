@@ -67,6 +67,9 @@ type Dependencies struct {
 	InternalCredential string
 	// Jobs is the background worker the internal tick wakes.
 	Jobs *jobs.Runner
+	// Environment is APP_ENV. In production the internal tick (and thus the
+	// background worker) is required, so readiness reports it.
+	Environment string
 }
 
 // New builds the application router. It returns an error when a required
@@ -122,6 +125,7 @@ func New(deps Dependencies) (http.Handler, error) {
 	api.paymentWebhookSecretSet = deps.PaymentWebhookSecretSet
 	api.internalCredential = deps.InternalCredential
 	api.jobs = deps.Jobs
+	api.environment = deps.Environment
 	if deps.Pool != nil {
 		if deps.VerificationProvider == nil {
 			return nil, fmt.Errorf("httpapi: VerificationProvider is required when Pool is set")
@@ -234,6 +238,7 @@ type api struct {
 	// POST /internal/tick (issue 17).
 	jobs               *jobs.Runner
 	internalCredential string
+	environment        string
 	// destinations reports Split Rule claims on Wallets and Beneficiaries.
 	// The splitrules store implements it.
 	destinations destinationChecker
@@ -291,5 +296,17 @@ func (a *api) ready(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
+
+	// In production the background worker is mandatory: transfers stuck in
+	// TRANSFERS_PAYABLE must be settled or failed by the worker, and the
+	// external cron must be able to wake it through POST /internal/tick.
+	if a.environment == "production" && (a.jobs == nil || a.internalCredential == "") {
+		WriteError(w, r, a.logger, ServiceUnavailable(
+			"The service is not ready to accept traffic.",
+			map[string]any{"background_worker": "not configured"},
+		))
+		return
+	}
+
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }

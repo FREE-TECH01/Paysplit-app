@@ -6,6 +6,7 @@
 package beneficiaries
 
 import (
+"database/sql"
 	"context"
 	"errors"
 	"fmt"
@@ -64,6 +65,9 @@ type Beneficiary struct {
 	AccountName         string
 	Narration           string
 	Status              Status
+	// RecipientCode is the payment provider's transfer recipient for this
+	// Beneficiary, cached so later transfers reuse it (issue 06).
+	RecipientCode string
 }
 
 // Input is the create or update request.
@@ -206,22 +210,27 @@ func (s *Store) banksCached(ctx context.Context) ([]provider.Bank, error) {
 func (s *Store) Get(ctx context.Context, userID, beneficiaryID string) (*Beneficiary, error) {
 	row := s.pool.QueryRow(ctx,
 		`SELECT id, user_id, name, category, bank_code, bank_name,
-		        account_number_masked, account_name, narration, status
+		        account_number_masked, account_name, narration, recipient_code, status
 		 FROM beneficiaries
 		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
 		beneficiaryID, userID)
 	beneficiary := &Beneficiary{}
 	var status string
+var recipientCode sql.NullString
 	err := row.Scan(&beneficiary.ID, &beneficiary.UserID, &beneficiary.Name, &beneficiary.Category,
 		&beneficiary.BankCode, &beneficiary.BankName,
-		&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration, &status)
+		&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration,
+		&recipientCode, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("beneficiaries: get: %w", err)
 	}
-	beneficiary.Status = Status(status)
+	if recipientCode.Valid {
+beneficiary.RecipientCode = recipientCode.String
+}
+beneficiary.Status = Status(status)
 	return beneficiary, nil
 }
 
@@ -229,7 +238,7 @@ func (s *Store) Get(ctx context.Context, userID, beneficiaryID string) (*Benefic
 func (s *Store) List(ctx context.Context, userID string) ([]*Beneficiary, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, user_id, name, category, bank_code, bank_name,
-		        account_number_masked, account_name, narration, status
+		        account_number_masked, account_name, narration, recipient_code, status
 		 FROM beneficiaries
 		 WHERE user_id = $1 AND status = 'active'
 		 ORDER BY created_at, id`,
@@ -243,12 +252,17 @@ func (s *Store) List(ctx context.Context, userID string) ([]*Beneficiary, error)
 	for rows.Next() {
 		beneficiary := &Beneficiary{}
 		var status string
+var recipientCode sql.NullString
 		if err := rows.Scan(&beneficiary.ID, &beneficiary.UserID, &beneficiary.Name, &beneficiary.Category,
 			&beneficiary.BankCode, &beneficiary.BankName,
-			&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration, &status); err != nil {
+			&beneficiary.AccountNumberMasked, &beneficiary.AccountName, &beneficiary.Narration,
+			&recipientCode, &status); err != nil {
 			return nil, fmt.Errorf("beneficiaries: scan: %w", err)
 		}
-		beneficiary.Status = Status(status)
+		if recipientCode.Valid {
+beneficiary.RecipientCode = recipientCode.String
+}
+beneficiary.Status = Status(status)
 		beneficiaries = append(beneficiaries, beneficiary)
 	}
 	if err := rows.Err(); err != nil {
@@ -337,6 +351,9 @@ type PayoutDetails struct {
 	BankName      string
 	AccountName   string
 	Narration     string
+	// RecipientCode is the cached payment provider transfer recipient code,
+	// empty until the first transfer creates one (issue 06).
+	RecipientCode string
 }
 
 // PayoutDetails returns the decrypted payout details of one Beneficiary the
@@ -344,13 +361,18 @@ type PayoutDetails struct {
 // deleted Beneficiary cannot be paid, so a Transfer against one fails.
 func (s *Store) PayoutDetails(ctx context.Context, userID, beneficiaryID string) (*PayoutDetails, error) {
 	var sealed []byte
+	var recipientCode sql.NullString
 	details := PayoutDetails{}
 	err := s.pool.QueryRow(ctx,
-		`SELECT account_number_enc, bank_code, bank_name, account_name, narration
+		`SELECT account_number_enc, bank_code, bank_name, account_name, narration,
+		        recipient_code
 		 FROM beneficiaries
 		 WHERE id = $1 AND user_id = $2 AND status = 'active'`,
 		beneficiaryID, userID).Scan(&sealed, &details.BankCode, &details.BankName,
-		&details.AccountName, &details.Narration)
+		&details.AccountName, &details.Narration, &recipientCode)
+	if err == nil && recipientCode.Valid {
+		details.RecipientCode = recipientCode.String
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -363,6 +385,26 @@ func (s *Store) PayoutDetails(ctx context.Context, userID, beneficiaryID string)
 	}
 	details.AccountNumber = string(opened)
 	return &details, nil
+}
+
+// RecordRecipientCode caches the payment provider's transfer recipient code on
+// the Beneficiary row so later transfers reuse it instead of creating a new
+// provider recipient (issue 06). A missing Beneficiary reports ErrNotFound.
+func (s *Store) RecordRecipientCode(ctx context.Context, userID, beneficiaryID, code string) error {
+	if strings.TrimSpace(code) == "" {
+		return fmt.Errorf("%w: a recipient code is required", ErrValidation)
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE beneficiaries SET recipient_code = $1, updated_at = now()
+		 WHERE id = $2 AND user_id = $3 AND status = 'active'`,
+		code, beneficiaryID, userID)
+	if err != nil {
+		return fmt.Errorf("beneficiaries: record recipient code: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Lookup resolves an account through the provider without storing anything.

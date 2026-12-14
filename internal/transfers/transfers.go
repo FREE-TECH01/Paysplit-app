@@ -229,12 +229,11 @@ func (s *Store) InitiateAt(ctx context.Context, transferID string, now time.Time
 		return nil, err
 	}
 	if !claimed {
-		// Someone else already took this attempt: the sweep, a manual retry, or
-		// a redelivered hand-off. Sending again would risk paying twice.
 		return s.Get(ctx, transferID)
 	}
 
 	details, err := s.beneficiaries.PayoutDetails(ctx, transfer.UserID, transfer.BeneficiaryID)
+	fmt.Println("DEBUG PayoutDetails err=", err)
 	if err != nil {
 		// A Beneficiary that is gone or unreadable cannot be paid. That is a
 		// terminal failure the User has to act on, not something to retry.
@@ -250,7 +249,15 @@ func (s *Store) InitiateAt(ctx context.Context, transferID string, now time.Time
 		BankCode:      details.BankCode,
 		AccountName:   details.AccountName,
 		Narration:     details.Narration,
+		RecipientCode: details.RecipientCode,
 	})
+	// Cache a newly created recipient code on the Beneficiary row so later
+	// transfers reuse it instead of creating another provider recipient. A cache
+	// failure must not fail a transfer that just succeeded.
+	if callErr == nil && result.RecipientCode != "" && details.RecipientCode == "" {
+		_ = s.beneficiaries.RecordRecipientCode(ctx, transfer.UserID, transfer.BeneficiaryID, result.RecipientCode)
+	}
+
 	if callErr == nil {
 		switch result.Status {
 		case provider.TransferSuccess:
@@ -685,6 +692,13 @@ func postInitiation(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
 }
 
 func postInitiationCampaign(ctx context.Context, tx pgx.Tx, transfer *Transfer, campaign int) error {
+	posted, err := campaignPosted(ctx, tx, initiationReference(transfer.ID, campaign))
+	if err != nil {
+		return err
+	}
+	if posted {
+		return nil
+	}
 	return ledger.PostIn(ctx, tx, ledger.Entry{
 		Reference:   initiationReference(transfer.ID, campaign),
 		Description: "transfer initiated",
@@ -698,6 +712,13 @@ func postInitiationCampaign(ctx context.Context, tx pgx.Tx, transfer *Transfer, 
 // postSettlement moves committed money out of TRANSFERS_PAYABLE and into the
 // provider's settlement account (spec §9).
 func postSettlement(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
+	posted, err := campaignPosted(ctx, tx, settlementReference(transfer.ID, transfer.Campaign))
+	if err != nil {
+		return err
+	}
+	if posted {
+		return nil
+	}
 	return ledger.PostIn(ctx, tx, ledger.Entry{
 		Reference:   settlementReference(transfer.ID, transfer.Campaign),
 		Description: "transfer settled",
@@ -710,6 +731,13 @@ func postSettlement(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
 
 // postReversal returns committed money to the User's Salary Account (spec §9).
 func postReversal(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
+	posted, err := campaignPosted(ctx, tx, reversalReference(transfer.ID, transfer.Campaign))
+	if err != nil {
+		return err
+	}
+	if posted {
+		return nil
+	}
 	return ledger.PostIn(ctx, tx, ledger.Entry{
 		Reference:   reversalReference(transfer.ID, transfer.Campaign),
 		Description: "transfer failed",
@@ -724,6 +752,14 @@ func postReversal(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
 func postSettlementReversal(ctx context.Context, tx pgx.Tx, transfer *Transfer) error {
 	if transfer.Status != StatusSuccess {
 		// Nothing was ever posted as settled, so there is nothing to undo.
+		return nil
+	}
+	posted, err := campaignPosted(ctx, tx, settlementReversalReference(transfer.ID, transfer.Campaign))
+	if err != nil {
+		return err
+	}
+	if posted {
+		// Already reversed: keep the replay idempotent.
 		return nil
 	}
 	return ledger.PostIn(ctx, tx, ledger.Entry{

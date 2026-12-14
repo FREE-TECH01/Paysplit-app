@@ -190,7 +190,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 			"request_id", requestID,
 			"code", apiErr.Code,
 			"error_type", fmt.Sprintf("%T", err),
-		)
+)
 	}
 
 	if err := json.NewEncoder(w).Encode(errorEnvelope{Error: errorBody{

@@ -1095,6 +1095,8 @@ paths:
       tags: [admin]
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1186,6 +1188,20 @@ components:
       in: header
       name: X-Internal-Credential
       description: Internal credential for POST /internal/tick.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Client-generated key that makes the action replay-safe. Retrying with the
+        same key and the same body replays the stored response; the same key with
+        a different body is a conflict. Keys are 1-128 characters of letters,
+        digits, or . _ : -.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._:-]{1,128}$"
 
   schemas:
     RegisterRequest:

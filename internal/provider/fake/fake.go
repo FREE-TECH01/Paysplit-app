@@ -285,6 +285,15 @@ func (f *Payment) InitiateTransfer(ctx context.Context, request provider.Transfe
 		f.recorded[request.Reference] = result
 	}
 	f.references = append(f.references, request.Reference)
+	// A cached recipient code is reused; otherwise a deterministic code is
+	// "created" so callers can cache it on the Beneficiary row.
+	if result.RecipientCode == "" {
+		if request.RecipientCode != "" {
+			result.RecipientCode = request.RecipientCode
+		} else {
+			result.RecipientCode = "rec_" + request.Reference
+		}
+	}
 	return result, nil
 }
 

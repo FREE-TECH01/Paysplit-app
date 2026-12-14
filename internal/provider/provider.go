@@ -157,6 +157,10 @@ type TransferRequest struct {
 	BankCode      string
 	AccountName   string
 	Narration     string
+	// RecipientCode is the provider's transfer recipient for the Beneficiary,
+	// cached on the Beneficiary row. When set, the provider reuses it instead of
+	// creating a new recipient record for the same account.
+	RecipientCode string
 }
 
 // TransferResult is the normalized provider view of a Transfer.
@@ -164,6 +168,9 @@ type TransferResult struct {
 	Reference     string
 	Status        TransferStatus
 	FailureReason string
+	// RecipientCode is the transfer recipient code used (or created) for the
+	// attempt, so the caller can cache it on the Beneficiary row.
+	RecipientCode string
 }
 
 // PaymentEvent is a normalized payment provider webhook.

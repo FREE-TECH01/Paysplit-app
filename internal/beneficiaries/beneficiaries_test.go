@@ -271,3 +271,63 @@ func TestBeneficiaryLookupReturnsResolvedName(t *testing.T) {
 		t.Errorf("Lookup() with unknown bank = %v, want ErrUnknownBankCode", err)
 	}
 }
+
+// TestBeneficiaryRecipientCodeIsCached verifies the Paystack recipient code is
+// stored on the Beneficiary row and carried by PayoutDetails (issue 06).
+func TestBeneficiaryRecipientCodeIsCached(t *testing.T) {
+	store, userID, _ := newStore(t)
+
+	// A new beneficiary has no recipient code yet: it is created on the first
+	// transfer rather than at creation.
+	beneficiary, err := store.Create(t.Context(), userID, beneficiaries.Input{
+		Name:          "Chukwudi",
+		Category:      "family",
+		BankCode:      "001",
+		AccountNumber: "0123456789",
+		Narration:     "monthly support",
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if beneficiary.RecipientCode != "" {
+		t.Errorf("RecipientCode = %q, want empty before a transfer", beneficiary.RecipientCode)
+	}
+
+	// Caching the provider's recipient code on the row.
+	code := "rec_r_0123456789_001"
+	if err := store.RecordRecipientCode(t.Context(), userID, beneficiary.ID, code); err != nil {
+		t.Fatalf("RecordRecipientCode() error = %v", err)
+	}
+
+	// Get returns the cached code.
+	fetched, err := store.Get(t.Context(), userID, beneficiary.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if fetched.RecipientCode != code {
+		t.Errorf("Get RecipientCode = %q, want %q", fetched.RecipientCode, code)
+	}
+
+	// PayoutDetails carries the code for the transfer hand-off.
+	details, err := store.PayoutDetails(t.Context(), userID, beneficiary.ID)
+	if err != nil {
+		t.Fatalf("PayoutDetails() error = %v", err)
+	}
+	if details.RecipientCode != code {
+		t.Errorf("PayoutDetails RecipientCode = %q, want %q", details.RecipientCode, code)
+	}
+
+	// Listing keeps the code.
+	list, err := store.List(t.Context(), userID)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(list) != 1 || list[0].RecipientCode != code {
+		t.Errorf("List RecipientCode = %q, want %q", list[0].RecipientCode, code)
+	}
+
+	// An empty code is rejected.
+	if err := store.RecordRecipientCode(t.Context(), userID, beneficiary.ID, ""); !errors.Is(err, beneficiaries.ErrValidation) {
+		t.Errorf("RecordRecipientCode() empty = %v, want ErrValidation", err)
+	}
+}

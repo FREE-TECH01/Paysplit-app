@@ -148,18 +148,17 @@ func (a *api) handleSalaryAccountBalance(w http.ResponseWriter, r *http.Request)
 }
 
 // ensureSalaryAccount provisions the user's Salary Account once KYC has approved
-// them. Provisioning failure must not fail the request that unlocked it: the
-// account stays failed or pending and the user can retry it.
-func (a *api) ensureSalaryAccount(ctx context.Context, user *auth.User) {
+// them. It returns the provisioning error so the caller can surface it: a failed
+// provisioning must not be silently swallowed, and the user can retry from
+// /salary-account/provision.
+func (a *api) ensureSalaryAccount(ctx context.Context, user *auth.User) error {
 	if a.salary == nil || a.payment == nil || user == nil {
-		return
+		return nil
 	}
 	if _, err := a.salary.Provision(ctx, a.payment, user.ID, user.Email); err != nil {
-		// Never fail the request that unlocked the account over provisioning;
-		// the user can retry it from the provision endpoint.
-		a.logger.Warn("salary account provisioning failed after approval",
-			"error_type", fmt.Sprintf("%T", err))
+		return err
 	}
+	return nil
 }
 
 // paystackWebhookRoutes mounts the payment callback only when a secret is

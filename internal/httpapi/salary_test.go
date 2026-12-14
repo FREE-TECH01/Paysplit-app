@@ -309,7 +309,57 @@ func TestKYCApprovalProvisionsSalaryAccount(t *testing.T) {
 	}
 }
 
-// postWebhook posts to a provider callback signed with the fake signature header.
+// TestKYCApprovalSurfacesProvisioningFailure proves a Salary Account provisioning
+// failure triggered by KYC approval is returned to the user instead of being
+// swallowed, and that the KYC status exposes the signal so the user can retry.
+func TestKYCApprovalSurfacesProvisioningFailure(t *testing.T) {
+	s := newSalaryServer(t)
+	access := s.registeredUser(t, "ada@example.com")
+
+	// Provisioning fails: the payment provider is unavailable.
+	s.payment.SetProvisionError(provider.ErrProviderUnavailable)
+
+	// KYC approval triggers provisioning, so the failure surfaces here instead
+	// of being silently logged.
+	status, body := s.post(t, "/api/v1/kyc/start",
+		`{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"c2VsZmll"}`, access)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("kyc start status = %d, want 503; body = %s", status, body)
+	}
+	if !strings.Contains(string(body), "provider_unavailable") {
+		t.Errorf("body = %s, want a provider_unavailable error", body)
+	}
+
+	// The KYC state is approved, but the salary account provisioning failed:
+	// the status endpoint exposes the signal.
+	status, body = s.get(t, "/api/v1/kyc/status", access)
+	if status != http.StatusOK {
+		t.Fatalf("kyc status = %d, want 200; body = %s", status, body)
+	}
+	var payload struct {
+		KYC struct {
+			Status                          string `json:"status"`
+			SalaryAccountProvisioningFailed bool   `json:"salary_account_provisioning_failed"`
+		} `json:"kyc"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode kyc status: %v", err)
+	}
+	if payload.KYC.Status != "approved" {
+		t.Errorf("kyc status = %q, want approved", payload.KYC.Status)
+	}
+	if !payload.KYC.SalaryAccountProvisioningFailed {
+		t.Error("salary_account_provisioning_failed = false, want true")
+	}
+
+	// The user can retry provisioning once the provider recovers.
+	s.payment.SetProvisionError(nil)
+	status, _ = s.post(t, "/api/v1/salary-account/provision", "{}", access)
+	if status != http.StatusOK {
+		t.Fatalf("retry provision status = %d, want 200; body = %s", status, body)
+	}
+}
+
 func (s *salaryServer) postWebhook(t *testing.T, path, body, signature string) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, s.url+path, strings.NewReader(body))
