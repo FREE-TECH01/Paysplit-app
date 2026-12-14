@@ -220,7 +220,7 @@ step "4. Start KYC verification (BVN)"
 request POST "$API_URL/kyc/start" \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"identifier_type":"bvn","identifier":"12345678901","selfie_base64":"ZHVtbXktc2VsZmll"}'
+  -d '{"identifier_type":"bvn","identifier":"22222222222","selfie_base64":"ZHVtbXktc2VsZmll"}'
 expect 200 "KYC submitted"
 KYC_STATUS="$(jget kyc.status)"
 note "KYC status: $KYC_STATUS"
