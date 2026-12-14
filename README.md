@@ -13,6 +13,12 @@ gate startup.
 
 The implementation is governed by `GLOSSARY.md` and the ADRs in `docs/adr/`.
 
+## Live deployment
+
+- API: https://paysplit-app.onrender.com
+- OpenAPI: https://paysplit-app.onrender.com/openapi.yaml
+- Swagger UI: https://paysplit-app.onrender.com/docs
+
 ## API surface
 
 Every client endpoint lives under the `/api/v1` base path. Liveness, readiness,
